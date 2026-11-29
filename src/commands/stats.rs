@@ -129,18 +129,20 @@ where
     tokio::task::spawn_blocking(render).await?
 }
 
-/// leaderboard — `+lb doubts` or `+lb quiz`
+/// leaderboard — `+lb doubts`, `+lb quiz` or `+lb mocks [test]`
 #[poise::command(prefix_command)]
 pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), Error> {
-    let Some(board) = board.as_deref().and_then(|s| s.split_whitespace().next()).map(str::to_lowercase) else {
-        ctx.say("usage: `+lb doubts` or `+lb quiz`").await?;
+    let mut words = board.as_deref().unwrap_or("").split_whitespace();
+    let Some(board) = words.next().map(str::to_lowercase) else {
+        ctx.say("usage: `+lb doubts`, `+lb quiz` or `+lb mocks [test]`").await?;
         return Ok(());
     };
     let column = match board.as_str() {
         "doubts" => "doubts_solved",
         "quiz" => "questions_solved",
+        "mocks" | "mock" => return lb_mocks(ctx, words.next()).await,
         _ => {
-            ctx.say("unknown leaderboard — use `+lb doubts` or `+lb quiz`.").await?;
+            ctx.say("unknown leaderboard — use `+lb doubts`, `+lb quiz` or `+lb mocks`.").await?;
             return Ok(());
         }
     };
@@ -163,9 +165,12 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
 
     let card_rows: Vec<lb_card::LbRow> = rows
         .iter()
-        .map(|r| lb_card::LbRow {
+        .enumerate()
+        .map(|(i, r)| lb_card::LbRow {
+            rank: i + 1,
             username: r.get("username").map_or("", |v| v.as_str()).to_string(),
             value: r.get(column).map_or(0, |v| v.as_i64()),
+            detail: None,
         })
         .collect();
 
@@ -186,6 +191,96 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
             .components(vec![leaderboard_button(ctx)]),
     )
     .await?;
+    Ok(())
+}
+
+/// Staff for `+lb mocks`: the forum whitelist, or anyone with a configured staff role.
+async fn is_mocks_staff(ctx: Context<'_>) -> bool {
+    let cfg = &ctx.data().config;
+    if cfg.forum.whitelist.contains(&ctx.author().id.get()) {
+        return true;
+    }
+    match ctx.author_member().await {
+        Some(m) => m.roles.iter().any(|r| cfg.mocks.staff_role_ids.contains(&r.get())),
+        None => false,
+    }
+}
+
+/// `+lb mocks [test]`: JEE mock-test scores. Students' ranks are hidden on the
+/// site, so by default only staff can run it, and the card goes to them by DM
+/// unless they are in one of `mocks.channel_ids`.
+async fn lb_mocks(ctx: Context<'_>, which: Option<&str>) -> Result<(), Error> {
+    let mcfg = &ctx.data().config.mocks;
+    let public = mcfg.is_public();
+    if !public && !is_mocks_staff(ctx).await {
+        ctx.say("the mock-test leaderboard is staff-only for now.").await?;
+        return Ok(());
+    }
+    let Some(fs) = ctx.data().firestore.as_ref() else {
+        ctx.say("the mock-test leaderboard isn't set up yet.").await?;
+        return Ok(());
+    };
+    if !check_cooldown(ctx, "lb", COOLDOWN).await {
+        return Ok(());
+    }
+    let _typing = ctx.channel_id().start_typing(&ctx.serenity_context().http);
+
+    let now = chrono::Utc::now();
+    let fetched = async {
+        let tests = fs.tests().await?;
+        let Some(test) = crate::mocks::pick_test(&tests, which, now).cloned() else {
+            return anyhow::Ok(None);
+        };
+        let key = fs.key(&test.id).await?;
+        let attempts = fs.attempts(&test.id).await?;
+        anyhow::Ok(Some((test, key, attempts)))
+    }
+    .await;
+    let (test, key, attempts) = match fetched {
+        Ok(Some(x)) => x,
+        Ok(None) => {
+            let msg = match which {
+                Some(w) => format!("no mock test called `{w}`. try `+lb mocks 1` or `+lb mocks sample`."),
+                None => "no mock test has opened yet.".to_string(),
+            };
+            ctx.say(msg).await?;
+            return Ok(());
+        }
+        Err(e) => {
+            tracing::error!("lb mocks firestore error: {e:#}");
+            ctx.say("couldn't fetch mock-test scores, try again later.").await?;
+            return Ok(());
+        }
+    };
+
+    let ranked = crate::mocks::rank(&key, &test, &attempts, now);
+    if ranked.is_empty() {
+        ctx.say(format!("no scored attempts yet for {}.", crate::mocks::test_title(&test.id))).await?;
+        return Ok(());
+    }
+    let (board, rows) = crate::mocks::card(&test, &key, &ranked);
+    let png = match render_blocking(move || lb_card::render_board(&board, &rows)).await {
+        Ok(png) => png,
+        Err(e) => {
+            tracing::error!("lb mocks render error {}: {e}", test.id);
+            ctx.say("couldn't generate leaderboard card, try again later.").await?;
+            return Ok(());
+        }
+    };
+    let file = serenity::CreateAttachment::bytes(png, format!("lb_mocks_{}.png", test.id));
+
+    if public || mcfg.channel_ids.contains(&ctx.channel_id().get()) {
+        ctx.send(CreateReply::default().attachment(file)).await?;
+        return Ok(());
+    }
+    let dm = ctx.author().direct_message(ctx.http(), serenity::CreateMessage::new().add_file(file)).await;
+    match dm {
+        Ok(_) => ctx.say("sent the mock-test leaderboard to your DMs.").await?,
+        Err(e) => {
+            tracing::warn!("lb mocks dm failed: {e}");
+            ctx.say("couldn't DM you the leaderboard (are DMs from server members off?).").await?
+        }
+    };
     Ok(())
 }
 

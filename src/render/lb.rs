@@ -29,8 +29,22 @@ const RING: f32 = 48.0;
 const MAX_ROWS: usize = 10;
 
 pub struct LbRow {
+    /// 1-based; equal values may share a rank
+    pub rank: usize,
     pub username: String,
     pub value: i64,
+    /// small grey text left of the value, e.g. a per-subject breakdown
+    pub detail: Option<String>,
+}
+
+/// The text around the rows.
+pub struct Board {
+    pub kicker: String,
+    pub title: String,
+    pub date: String,
+    pub val_label: String,
+    pub footer_left: String,
+    pub footer_right: String,
 }
 
 /// Shrink a long name a few px first, then truncate with an ellipsis.
@@ -53,10 +67,22 @@ fn fit_name(text: &str, size: f32, max_w: f32) -> (String, Face<'static>) {
     (chars.into_iter().chain(std::iter::once('…')).collect(), face)
 }
 
+/// The `+lb doubts` / `+lb quiz` card.
 pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
     let is_doubts = board.eq_ignore_ascii_case("doubts");
-    let title = if is_doubts { "Top Doubt Solvers" } else { "Top Quiz Solvers" };
-    let val_label = if is_doubts { "DOUBTS SOLVED" } else { "QUESTIONS SOLVED" };
+    let b = Board {
+        kicker: "SERVER LEADERBOARD".into(),
+        title: if is_doubts { "Top Doubt Solvers" } else { "Top Quiz Solvers" }.into(),
+        date: chrono::Utc::now().format("%d %b %Y").to_string(),
+        val_label: if is_doubts { "DOUBTS SOLVED" } else { "QUESTIONS SOLVED" }.into(),
+        footer_left: "iTeachChem Helper".into(),
+        footer_right: format!("+lb {}", board.to_lowercase()),
+    };
+    render_board(&b, rows)
+}
+
+pub fn render_board(b: &Board, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
+    let (title, val_label) = (b.title.as_str(), b.val_label.as_str());
     let rows = &rows[..rows.len().min(MAX_ROWS)];
 
     let footer_y = ROWS_Y + rows.len() as f32 * (ROW_H + ROW_GAP) + 24.0;
@@ -71,15 +97,15 @@ pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
     let brand = "iTeachChem";
     draw_text_bold(&mut img, f_kicker, PAD, 48.0, brand, GOLD, 0.6);
     let kx = PAD + f_kicker.width(brand) + 0.6;
-    draw_text_bold(&mut img, f_kicker, kx, 48.0, "  ·  SERVER LEADERBOARD", GOLD, 0.6);
+    draw_text_bold(&mut img, f_kicker, kx, 48.0, &format!("  ·  {}", b.kicker), GOLD, 0.6);
 
     let f_title = Face::new(&FONTS.zs, 40.0);
     draw_text_bold(&mut img, f_title, PAD, 82.0, title, TEXT, 2.0);
 
     let f_date = Face::new(&FONTS.zs, 18.0);
-    let date_str = chrono::Utc::now().format("%d %b %Y").to_string();
+    let date_str = &b.date;
     let title_mid = f_title.ascent() + 82.0 - f_title.cap_height() / 2.0;
-    draw_text(&mut img, f_date, CARD_W - PAD - f_date.width(&date_str), f_date.y_centered(title_mid + 4.0), &date_str, TEXT_DIM);
+    draw_text(&mut img, f_date, CARD_W - PAD - f_date.width(date_str), f_date.y_centered(title_mid + 4.0), date_str, TEXT_DIM);
 
     // column header, printed once instead of on every row
     let f_head = Face::new(&FONTS.zs, 14.0);
@@ -92,8 +118,9 @@ pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
 
     let f_rank = Face::new(&FONTS.zs, 20.0);
     let f_val = Face::new(&FONTS.zs, 30.0);
+    let f_detail = Face::new(&FONTS.zs, 15.0);
     for (i, row) in rows.iter().enumerate() {
-        let medal = MEDALS.get(i).copied();
+        let medal = MEDALS.get(row.rank.wrapping_sub(1)).copied();
         let ry = ROWS_Y + i as f32 * (ROW_H + ROW_GAP);
         let mid = ry + ROW_H / 2.0;
 
@@ -114,7 +141,7 @@ pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
             Some(fill),
             Some((ring_col, 2.0)),
         );
-        let rtext = (i + 1).to_string();
+        let rtext = row.rank.to_string();
         let rw = f_rank.width(&rtext) + 1.0;
         draw_text_bold(&mut img, f_rank, rx + (RING - rw) / 2.0, f_rank.y_centered(mid), &rtext, num_col, 1.0);
 
@@ -124,9 +151,16 @@ pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
         let vx = CARD_W - PAD - 16.0 - vw;
         draw_text_bold(&mut img, f_val, vx, f_val.y_centered(mid), &vtext, TEXT, 1.5);
 
-        // username gets everything between the ring and the value
+        let mut name_end = vx - 32.0;
+        if let Some(detail) = &row.detail {
+            let dw = f_detail.width(detail);
+            draw_text(&mut img, f_detail, name_end - dw, f_detail.y_centered(mid), detail, TEXT_DIM);
+            name_end -= dw + 28.0;
+        }
+
+        // username gets everything between the ring and the value / detail
         let nx = rx + RING + 24.0;
-        let (name, f_name) = fit_name(&row.username, 26.0, vx - 32.0 - nx);
+        let (name, f_name) = fit_name(&row.username, 26.0, name_end - nx);
         let ny = f_name.y_centered(mid);
         if medal.is_some() {
             draw_text_bold(&mut img, f_name, nx, ny, &name, TEXT, 1.0);
@@ -137,9 +171,9 @@ pub fn render(board: &str, rows: &[LbRow]) -> anyhow::Result<Vec<u8>> {
 
     // footer
     let f_foot = Face::new(&FONTS.zs, 15.0);
-    let cmd = format!("+lb {}", board.to_lowercase());
-    draw_text(&mut img, f_foot, PAD, footer_y, "iTeachChem Helper", TEXT_DIM);
-    draw_text(&mut img, f_foot, CARD_W - PAD - f_foot.width(&cmd), footer_y, &cmd, TEXT_DIM);
+    let cmd = &b.footer_right;
+    draw_text(&mut img, f_foot, PAD, footer_y, &b.footer_left, TEXT_DIM);
+    draw_text(&mut img, f_foot, CARD_W - PAD - f_foot.width(cmd), footer_y, cmd, TEXT_DIM);
 
     encode_png_rgba(img)
 }

@@ -18,6 +18,9 @@ Layout
 Mock-test leaderboard (+lb mocks)
   +lb mocks            latest test that has opened
   +lb mocks 2          test2;  +lb mocks sample  the sample test (test0)
+  +lb mocks 2 csv      every attempt for test2 as a CSV, always by DM ("full"
+                       works too): the scores-sheet columns plus each
+                       question's answer and marks; no emails
   Reads tests/, keys/ and attempts/ from the iteachchem-mocks Firestore and
   scores like the site: +4 right, -1 wrong, 0 blank; sorted by total, then
   maths, then physics; equal totals share a rank. Counts submitted attempts

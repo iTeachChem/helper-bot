@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/datastore";
+const SITE: &str = "https://iteachchem-mocks.web.app/";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 // ---------- data ----------
@@ -49,10 +50,14 @@ pub struct Key {
 
 #[derive(Debug, Clone)]
 pub struct Attempt {
-    pub name: String,
+    pub uid: String,
+    /// None for guests who never gave a name
+    pub name: Option<String>,
     pub answers: HashMap<String, Value>,
     pub submitted: bool,
     pub started_at: Option<DateTime<Utc>>,
+    pub submitted_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,7 +153,7 @@ pub fn rank(key: &Key, test: &Test, attempts: &[Attempt], now: DateTime<Utc>) ->
         .filter(|a| is_final(a, test, now))
         .map(|a| {
             let (physics, chemistry, maths) = score(key, &a.answers);
-            Scored { rank: 0, name: a.name.clone(), physics, chemistry, maths, total: physics + chemistry + maths }
+            Scored { rank: 0, name: a.name.clone().unwrap_or_else(|| "(no name)".into()), physics, chemistry, maths, total: physics + chemistry + maths }
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -215,6 +220,125 @@ pub fn card(test: &Test, key: &Key, ranked: &[Scored]) -> (crate::render::lb::Bo
     (board, rows)
 }
 
+// ---------- full CSV export (same columns as the scores sheet) ----------
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// JS-style number: 42.5, 180 (no trailing .0)
+fn js_num(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// What the student entered: A-D for an MCQ, the typed value for a numerical, blank if unanswered.
+fn given(q: &Question, a: Option<&Value>) -> String {
+    let Some(a) = a else { return String::new() };
+    if q.kind == "mcq" {
+        let choice = a.get("choice").and_then(|c| c.as_i64().or_else(|| c.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)));
+        return match choice {
+            Some(c @ 0..=3) => ["A", "B", "C", "D"][c as usize].to_string(),
+            Some(c) => c.to_string(),
+            None => String::new(),
+        };
+    }
+    match a.get("value") {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Every attempt for a test, in progress or not, as the scores sheet lists them: rank, name,
+/// started (IST), minutes, physics, chemistry, maths, total, submitted, report link, then an
+/// answer and a marks column per question. Ranked by total, then maths, then physics; equal
+/// totals share a rank. No emails (attempts don't hold them).
+pub fn full_csv(key: &Key, test: &Test, attempts: &[Attempt]) -> String {
+    let ist = chrono::FixedOffset::east_opt(5 * 3600 + 1800).expect("IST offset");
+    struct Row<'a> {
+        a: &'a Attempt,
+        p: i64,
+        c: i64,
+        m: i64,
+        total: i64,
+        rank: usize,
+    }
+    let mut rows: Vec<Row> = attempts
+        .iter()
+        .map(|a| {
+            let (p, c, m) = score(key, &a.answers);
+            Row { a, p, c, m, total: p + c + m, rank: 0 }
+        })
+        .collect();
+    rows.sort_by(|x, y| {
+        y.total
+            .cmp(&x.total)
+            .then(y.m.cmp(&x.m))
+            .then(y.p.cmp(&x.p))
+            .then(x.a.name.cmp(&y.a.name))
+            .then(x.a.uid.cmp(&y.a.uid))
+    });
+    for i in 0..rows.len() {
+        rows[i].rank = if i > 0 && rows[i].total == rows[i - 1].total { rows[i - 1].rank } else { i + 1 };
+    }
+
+    let mut head: Vec<String> = ["rank", "name", "started (IST)", "minutes", "physics", "chemistry", "maths", "total", "submitted", "report link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    for q in &key.questions {
+        head.push(format!("{} answer", q.id));
+        head.push(format!("{} marks", q.id));
+    }
+    let mut out = head.iter().map(|h| csv_field(h)).collect::<Vec<_>>().join(",") + "\n";
+
+    for r in &rows {
+        let a = r.a;
+        let started = a.started_at.map(|t| t.with_timezone(&ist).format("%d %b %H:%M").to_string()).unwrap_or_default();
+        let minutes = match (a.started_at, a.submitted_at.or(a.updated_at)) {
+            (Some(t0), Some(t1)) => {
+                let m = ((t1 - t0).num_milliseconds() as f64 / 6000.0).round() / 10.0;
+                js_num(test.minutes.map_or(m, |cap| m.min(cap as f64)))
+            }
+            _ => String::new(),
+        };
+        let mut cells = vec![
+            r.rank.to_string(),
+            a.name.clone().unwrap_or_default(),
+            started,
+            minutes,
+            r.p.to_string(),
+            r.c.to_string(),
+            r.m.to_string(),
+            r.total.to_string(),
+            if a.submitted { "yes" } else { "no" }.to_string(),
+            format!("{SITE}#r/{}__{}", test.id, a.uid),
+        ];
+        for q in &key.questions {
+            let ans = a.answers.get(&q.id);
+            cells.push(given(q, ans));
+            cells.push(
+                match outcome(q, ans) {
+                    Outcome::Correct => 4,
+                    Outcome::Incorrect => -1,
+                    Outcome::Blank => 0,
+                }
+                .to_string(),
+            );
+        }
+        out += &(cells.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(",") + "\n");
+    }
+    out
+}
+
 // ---------- Firestore REST decoding ----------
 
 fn field<'a>(doc: &'a Value, name: &str) -> Option<&'a Value> {
@@ -276,10 +400,15 @@ pub fn parse_attempts(res: &Value) -> Vec<Attempt> {
                 .iter()
                 .filter_map(|x| x.get("document"))
                 .map(|d| Attempt {
-                    name: f_str(d, "name").unwrap_or_else(|| "(no name)".into()),
+                    // the doc id is {testId}__{uid}; older docs may lack the uid field
+                    uid: f_str(d, "uid")
+                        .unwrap_or_else(|| doc_id(d).split_once("__").map(|(_, u)| u.to_string()).unwrap_or_default()),
+                    name: f_str(d, "name").filter(|n| !n.trim().is_empty()),
                     answers: f_str(d, "answers").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
                     submitted: f_bool(d, "submitted"),
                     started_at: f_time(d, "startedAt"),
+                    submitted_at: f_time(d, "submittedAt"),
+                    updated_at: f_time(d, "updatedAt"),
                 })
                 .collect()
         })
@@ -472,6 +601,38 @@ mod tests {
         if let Ok(dir) = std::env::var("RENDER_OUT") {
             std::fs::write(format!("{dir}/lb_mocks.png"), &png).unwrap();
         }
+    }
+
+    #[test]
+    fn full_csv_lists_every_attempt() {
+        let (tests, key, mut attempts) = fixture();
+        let test = tests.iter().find(|t| t.id == "test1").unwrap();
+        // a guest with no name, and a name that needs quoting
+        attempts[5].name = None;
+        attempts[2].name = Some("Chen, \"CJ\"".into());
+        let csv = full_csv(&key, test, &attempts);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[0],
+            "rank,name,started (IST),minutes,physics,chemistry,maths,total,submitted,report link,\
+             p1 answer,p1 marks,p2 answer,p2 marks,c1 answer,c1 marks,c2 answer,c2 marks,m1 answer,m1 marks,m2 answer,m2 marks"
+        );
+        // all 6 attempts, the in-progress one included
+        assert_eq!(lines.len(), 7);
+        assert_eq!(
+            lines[1],
+            "1,Asha,05 Dec 09:05,145,8,8,8,24,yes,https://iteachchem-mocks.web.app/#r/test1__u1,\
+             B,4,7.5,4,A,4,12,4,D,4,-2,4"
+        );
+        // tie on 15: Dev (more maths) above Bilal, same rank
+        assert!(lines[2].starts_with("2,Dev,"));
+        assert!(lines[3].starts_with("2,Bilal,"));
+        assert!(lines[3].contains(",A,4,,0,"), "blank c2 answer: {}", lines[3]);
+        assert!(lines[4].starts_with("4,\"Chen, \"\"CJ\"\"\",05 Dec 09:15,135,8,3,0,11,yes,"));
+        // Farid (no name, still in progress, minutes from updatedAt) and Esha (timed out) are both listed
+        assert!(lines.iter().any(|l| l.starts_with("5,,05 Dec 17:20,0,4,0,0,4,no,https://iteachchem-mocks.web.app/#r/test1__u6,B,4")));
+        assert!(lines.iter().any(|l| l.contains(",Esha,") && l.contains(",-6,no,")));
+        assert!(!csv.contains('@'));
     }
 
     #[test]

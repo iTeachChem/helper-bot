@@ -140,7 +140,13 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
     let column = match board.as_str() {
         "doubts" => "doubts_solved",
         "quiz" => "questions_solved",
-        "mocks" | "mock" => return lb_mocks(ctx, words.next()).await,
+        "mocks" | "mock" => {
+            // `+lb mocks [test] [csv|full]`
+            let rest: Vec<&str> = words.collect();
+            let full = rest.iter().any(|w| w.eq_ignore_ascii_case("csv") || w.eq_ignore_ascii_case("full"));
+            let which = rest.iter().copied().find(|w| !w.eq_ignore_ascii_case("csv") && !w.eq_ignore_ascii_case("full"));
+            return lb_mocks(ctx, which, full).await;
+        }
         _ => {
             ctx.say("unknown leaderboard — use `+lb doubts`, `+lb quiz` or `+lb mocks`.").await?;
             return Ok(());
@@ -215,7 +221,8 @@ async fn is_mocks_staff(ctx: Context<'_>) -> bool {
 /// `+lb mocks [test]`: JEE mock-test scores. Students' ranks are hidden on the
 /// site, so by default only staff can run it, and the card goes to them by DM
 /// unless they are in one of `mocks.channel_ids`.
-async fn lb_mocks(ctx: Context<'_>, which: Option<&str>) -> Result<(), Error> {
+/// `+lb mocks [test] csv` (or `full`): every attempt as a CSV, always by DM.
+async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(), Error> {
     let mcfg = &ctx.data().config.mocks;
     let public = mcfg.is_public();
     if !public && !is_mocks_staff(ctx).await {
@@ -258,6 +265,24 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>) -> Result<(), Error> {
             return Ok(());
         }
     };
+
+    if full {
+        let csv = crate::mocks::full_csv(&key, &test, &attempts);
+        let file = serenity::CreateAttachment::bytes(csv.into_bytes(), format!("mocks_{}_full.csv", test.id));
+        let note = format!("{}: all {} attempts", crate::mocks::test_title(&test.id), attempts.len());
+        let dm = ctx
+            .author()
+            .direct_message(ctx.http(), serenity::CreateMessage::new().content(note).add_file(file))
+            .await;
+        match dm {
+            Ok(_) => ctx.say("sent the full mock-test CSV to your DMs.").await?,
+            Err(e) => {
+                tracing::warn!("lb mocks csv dm failed: {e}");
+                ctx.say("couldn't DM you the CSV (are DMs from server members off?).").await?
+            }
+        };
+        return Ok(());
+    }
 
     let ranked = crate::mocks::rank(&key, &test, &attempts, now);
     if ranked.is_empty() {

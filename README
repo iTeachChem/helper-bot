@@ -22,8 +22,8 @@ Mock-test leaderboard (+lb mocks)
   scores like the site: +4 right, -1 wrong, 0 blank; sorted by total, then
   maths, then physics; equal totals share a rank. Counts submitted attempts
   and ones whose time is up; attempts still in progress are left out.
-  Access is set in config.toml [mocks]: "staff" (default; forum.whitelist and
-  staff_role_ids) or "everyone". In staff mode the card is posted only in
+  Access is set in config.toml [mocks]: "staff" (default; staff_user_ids and
+  staff_roles, currently the iTeachChem account and role) or "everyone". In staff mode the card is posted only in
   mocks.channel_ids and goes to the staff member by DM anywhere else.
 
   Secret: FIRESTORE_SA_JSON, the whole service-account JSON key (raw or

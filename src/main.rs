@@ -18,6 +18,8 @@ pub struct Data {
     pub db: db::Db,
     pub http: reqwest::Client,
     pub cooldowns: commands::Cooldowns,
+    /// forum posts already greeted, so a repeated THREAD_CREATE doesn't greet twice
+    pub greeted: std::sync::Mutex<std::collections::HashSet<u64>>,
     /// None when FIRESTORE_SA_JSON is unset; `+lb mocks` then says it isn't set up
     pub firestore: Option<mocks::Firestore>,
 }
@@ -54,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing::info!("setup: mock-test leaderboard {}", if firestore.is_some() { "enabled" } else { "not configured" });
 
-    let data = Data { config: config.clone(), db, http, cooldowns: Default::default(), firestore };
+    let data = Data { config: config.clone(), db, http, cooldowns: Default::default(), greeted: Default::default(), firestore };
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {

@@ -34,6 +34,31 @@ pub struct CooldownExemptConfig {
     pub user_ids: Vec<u64>,
 }
 
+/// `+lb mocks`: JEE mock-test scores from the mock site's Firestore.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct MocksConfig {
+    pub project_id: String,
+    /// "staff" (forum.whitelist users and staff_role_ids) or "everyone"
+    pub access: String,
+    pub staff_role_ids: Vec<u64>,
+    /// staff-only mode: channels where the card is posted in the channel;
+    /// anywhere else it goes to the staff member by DM
+    pub channel_ids: Vec<u64>,
+}
+
+impl Default for MocksConfig {
+    fn default() -> Self {
+        Self { project_id: "iteachchem-mocks".into(), access: "staff".into(), staff_role_ids: vec![], channel_ids: vec![] }
+    }
+}
+
+impl MocksConfig {
+    pub fn is_public(&self) -> bool {
+        self.access.eq_ignore_ascii_case("everyone")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default = "default_prefix")]
@@ -49,6 +74,8 @@ pub struct Config {
     pub urls: UrlsConfig,
     #[serde(default, rename = "cooldown_exempt_ids")]
     pub cooldown_exempt: CooldownExemptConfig,
+    #[serde(default)]
+    pub mocks: MocksConfig,
 }
 
 fn default_prefix() -> String {
@@ -99,5 +126,7 @@ mod tests {
         assert_eq!(cfg.forum.tag_roles[&1226385419860447313], 1227988359910260737);
         assert!(cfg.is_cooldown_exempt(989106479699210310));
         assert_eq!(cfg.excluded, vec!["iteachchem".to_string()]);
+        assert_eq!(cfg.mocks.project_id, "iteachchem-mocks");
+        assert!(!cfg.mocks.is_public());
     }
 }

@@ -5,6 +5,7 @@ mod error;
 mod events;
 mod health;
 mod log;
+mod mocks;
 mod render;
 
 use std::sync::Arc;
@@ -17,6 +18,8 @@ pub struct Data {
     pub db: db::Db,
     pub http: reqwest::Client,
     pub cooldowns: commands::Cooldowns,
+    /// None when FIRESTORE_SA_JSON is unset; `+lb mocks` then says it isn't set up
+    pub firestore: Option<mocks::Firestore>,
 }
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -41,7 +44,17 @@ async fn main() -> anyhow::Result<()> {
     db.set_started_at().await?;
     tracing::info!("setup: db initialised and started_at recorded");
 
-    let data = Data { config: config.clone(), db, http, cooldowns: Default::default() };
+    // a bad mock-test key only disables `+lb mocks`, it doesn't stop the bot
+    let firestore = match mocks::Firestore::from_env(http.clone(), &config.mocks.project_id) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::error!("mocks: {e:#}");
+            None
+        }
+    };
+    tracing::info!("setup: mock-test leaderboard {}", if firestore.is_some() { "enabled" } else { "not configured" });
+
+    let data = Data { config: config.clone(), db, http, cooldowns: Default::default(), firestore };
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {

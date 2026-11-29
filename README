@@ -7,9 +7,41 @@ Rust (poise/serenity) Discord bot with a small axum /health endpoint.
   cargo test                # RENDER_OUT=<dir> cargo test also writes sample cards
 
 Layout
-  src/commands/   +ping +help +avatar +unsolved +solved +reopen +stats +lb
+  src/commands/   +ping +help +avatar +unsolved +solved +reopen +stats +lb (doubts / quiz / mocks)
   src/events.rs   forum thread greeting, honeypot softban
   src/db.rs       Turso over the HTTP pipeline API
+  src/mocks.rs    JEE mock-test scores from Firestore (+lb mocks)
   src/render/     stats / leaderboard PNG cards
   assets/         fonts and card templates (embedded into the binary)
   tools/          python scripts that regenerate the card templates
+
+Mock-test leaderboard (+lb mocks)
+  +lb mocks            latest test that has opened
+  +lb mocks 2          test2;  +lb mocks sample  the sample test (test0)
+  Reads tests/, keys/ and attempts/ from the iteachchem-mocks Firestore and
+  scores like the site: +4 right, -1 wrong, 0 blank; sorted by total, then
+  maths, then physics; equal totals share a rank. Counts submitted attempts
+  and ones whose time is up; attempts still in progress are left out.
+  Access is set in config.toml [mocks]: "staff" (default; forum.whitelist and
+  staff_role_ids) or "everyone". In staff mode the card is posted only in
+  mocks.channel_ids and goes to the staff member by DM anywhere else.
+
+  Secret: FIRESTORE_SA_JSON, the whole service-account JSON key (raw or
+  base64), set as a secret env var on the Zerops service. Never commit it.
+  Without it the bot runs and +lb mocks says it isn't set up.
+
+  Creating the read-only key (Google Cloud console, signed in as the
+  Firebase project owner):
+   1. console.cloud.google.com, pick project iteachchem-mocks.
+   2. IAM & Admin > Service Accounts > Create service account.
+      Name: discord-bot-reader. Create and continue.
+   3. Role: Cloud Datastore Viewer (roles/datastore.viewer). Continue, Done.
+      No other role: it can read Firestore, not write it.
+   4. Open the new account > Keys > Add key > Create new key > JSON.
+      A .json file downloads. Treat it like a password.
+   5. Zerops: project > service "bot" > Environment variables > Secret
+      variables > add FIRESTORE_SA_JSON, paste the whole file contents.
+      Restart the service. Then delete the downloaded file.
+   If the org blocks key creation ("iam.disableServiceAccountKeyCreation"),
+   an org admin has to allow it for this project first.
+   Local testing: put FIRESTORE_SA_JSON in .env (gitignored) as one line.

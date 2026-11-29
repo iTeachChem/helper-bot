@@ -194,16 +194,22 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
     Ok(())
 }
 
-/// Staff for `+lb mocks`: the forum whitelist, or anyone with a configured staff role.
+/// Staff for `+lb mocks`: the listed users, or anyone with one of the listed roles.
 async fn is_mocks_staff(ctx: Context<'_>) -> bool {
     let cfg = &ctx.data().config;
-    if cfg.forum.whitelist.contains(&ctx.author().id.get()) {
+    if cfg.mocks.staff_user_ids.contains(&ctx.author().id.get()) {
         return true;
     }
-    match ctx.author_member().await {
-        Some(m) => m.roles.iter().any(|r| cfg.mocks.staff_role_ids.contains(&r.get())),
-        None => false,
+    let wanted = &cfg.mocks.staff_roles;
+    if wanted.is_empty() {
+        return false;
     }
+    let Some(member) = ctx.author_member().await else { return false };
+    let Some(guild) = ctx.guild() else { return false };
+    member.roles.iter().any(|id| {
+        let name = guild.roles.get(id).map(|r| r.name.as_str()).unwrap_or("");
+        wanted.iter().any(|w| w.eq_ignore_ascii_case(name) || *w == id.get().to_string())
+    })
 }
 
 /// `+lb mocks [test]`: JEE mock-test scores. Students' ranks are hidden on the

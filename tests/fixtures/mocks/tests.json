@@ -1,0 +1,46 @@
+{
+ "documents": [
+  {
+   "name": "projects/iteachchem-mocks/databases/(default)/documents/tests/test0",
+   "fields": {
+    "opens": {
+     "timestampValue": "2026-11-20T03:30:00Z"
+    },
+    "closes": {
+     "timestampValue": "2027-01-31T18:29:00Z"
+    },
+    "minutes": {
+     "integerValue": "20"
+    }
+   }
+  },
+  {
+   "name": "projects/iteachchem-mocks/databases/(default)/documents/tests/test1",
+   "fields": {
+    "opens": {
+     "timestampValue": "2026-12-05T03:30:00Z"
+    },
+    "closes": {
+     "timestampValue": "2026-12-05T13:30:00Z"
+    },
+    "minutes": {
+     "integerValue": "180"
+    }
+   }
+  },
+  {
+   "name": "projects/iteachchem-mocks/databases/(default)/documents/tests/test2",
+   "fields": {
+    "opens": {
+     "timestampValue": "2026-12-12T03:30:00Z"
+    },
+    "closes": {
+     "timestampValue": "2026-12-12T13:30:00Z"
+    },
+    "minutes": {
+     "integerValue": "180"
+    }
+   }
+  }
+ ]
+}

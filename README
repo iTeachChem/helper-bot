@@ -1,5 +1,5 @@
 iteachchem helper bot
-authors: iTeachChem Contibutors
+authors: iTeachChem Contributors
 
 Rust (poise/serenity) Discord bot with a small axum /health endpoint.
 
@@ -23,8 +23,9 @@ Mock-test leaderboard (+lb mocks)
   maths, then physics; equal totals share a rank. Counts submitted attempts
   and ones whose time is up; attempts still in progress are left out.
   Access is set in config.toml [mocks]: "staff" (default; staff_user_ids and
-  staff_roles, currently the iTeachChem account and role) or "everyone". In staff mode the card is posted only in
-  mocks.channel_ids and goes to the staff member by DM anywhere else.
+  staff_roles, currently the iTeachChem account and role) or "everyone".
+  In staff mode the card is posted only in mocks.channel_ids and goes to the
+  staff member by DM anywhere else.
 
   Secret: FIRESTORE_SA_JSON, the whole service-account JSON key (raw or
   base64), set as a secret env var on the Zerops service. Never commit it.
@@ -45,3 +46,15 @@ Mock-test leaderboard (+lb mocks)
    If the org blocks key creation ("iam.disableServiceAccountKeyCreation"),
    an org admin has to allow it for this project first.
    Local testing: put FIRESTORE_SA_JSON in .env (gitignored) as one line.
+
+Credits
+  Krishna (github.com/KrishnaSSH)    created the bot; Turso database, honeypot,
+                                     logging; proposed, reviewed, hardened and
+                                     deployed the Rust rewrite
+  Picchi (github.com/Picchiiii)      stats and leaderboard cards, forum fixes,
+                                     error handling
+  Arjun Aditya (github.com/nermalcat69)  dependency cleanup
+  iTeachChem (github.com/iteachc)    project owner; leaderboard redesign
+  The initial Rust port was written with Claude (AI).
+
+Licensed under MIT (see LICENSE).

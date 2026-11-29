@@ -24,6 +24,17 @@ exempt_roles = [1259178753184104611]
 site_url = "https://iteachchem.vercel.app"
 uptime_url = "https://iteachchem.vercel.app/status"
 
+# +lb mocks: JEE mock-test scores (needs FIRESTORE_SA_JSON, see README)
+[mocks]
+project_id = "iteachchem-mocks"
+# "staff" = only staff_user_ids and members with a staff_roles role; "everyone" = any member
+access = "staff"
+staff_user_ids = [1035556259417571408] # iTeachChem account
+# role names or ids
+staff_roles = ["iTeachChem"]
+# staff mode: post the card in these channels; anywhere else it goes by DM
+channel_ids = []
+
 [cooldown_exempt_ids]
 user_ids = [
     989106479699210310, # Nermo

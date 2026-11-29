@@ -201,7 +201,7 @@ mod tests {
         let png = render(None, &sample()).unwrap();
         assert_eq!(&png[1..4], b"PNG");
         let rows: Vec<LbRow> = (0..7)
-            .map(|i| LbRow { username: format!("a_rather_long_username_{i}"), value: 100 - i * 7 })
+            .map(|i| LbRow { rank: i as usize + 1, username: format!("a_rather_long_username_{i}"), value: 100 - i * 7, detail: None })
             .collect();
         let lbpng = lb::render("doubts", &rows).unwrap();
         assert_eq!(&lbpng[1..4], b"PNG");

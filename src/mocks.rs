@@ -55,6 +55,8 @@ pub struct Attempt {
     pub name: Option<String>,
     pub answers: HashMap<String, Value>,
     pub submitted: bool,
+    /// taken after the test closed (`late: true`; old docs have no field = on time)
+    pub late: bool,
     pub started_at: Option<DateTime<Utc>>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -147,10 +149,11 @@ pub fn is_final(a: &Attempt, test: &Test, now: DateTime<Utc>) -> bool {
 
 /// Sort by total, then maths, then physics (the site's admin table order).
 /// Equal totals share a rank, as on the site and the scores sheet.
+/// Late attempts (taken after the test closed) are left out entirely.
 pub fn rank(key: &Key, test: &Test, attempts: &[Attempt], now: DateTime<Utc>) -> Vec<Scored> {
     let mut rows: Vec<Scored> = attempts
         .iter()
-        .filter(|a| is_final(a, test, now))
+        .filter(|a| !a.late && is_final(a, test, now))
         .map(|a| {
             let (physics, chemistry, maths) = score(key, &a.answers);
             Scored { rank: 0, name: a.name.clone().unwrap_or_else(|| "(no name)".into()), physics, chemistry, maths, total: physics + chemistry + maths }
@@ -260,7 +263,8 @@ fn given(q: &Question, a: Option<&Value>) -> String {
 /// Every attempt for a test, in progress or not, as the scores sheet lists them: rank, name,
 /// started (IST), minutes, physics, chemistry, maths, total, submitted, report link, then an
 /// answer and a marks column per question. Ranked by total, then maths, then physics; equal
-/// totals share a rank. No emails (attempts don't hold them).
+/// totals share a rank. Late attempts come after every on-time row, ranked "late", so they
+/// never move an on-time rank. No emails (attempts don't hold them).
 pub fn full_csv(key: &Key, test: &Test, attempts: &[Attempt]) -> String {
     let ist = chrono::FixedOffset::east_opt(5 * 3600 + 1800).expect("IST offset");
     struct Row<'a> {
@@ -279,18 +283,20 @@ pub fn full_csv(key: &Key, test: &Test, attempts: &[Attempt]) -> String {
         })
         .collect();
     rows.sort_by(|x, y| {
-        y.total
-            .cmp(&x.total)
+        x.a.late
+            .cmp(&y.a.late)
+            .then(y.total.cmp(&x.total))
             .then(y.m.cmp(&x.m))
             .then(y.p.cmp(&x.p))
             .then(x.a.name.cmp(&y.a.name))
             .then(x.a.uid.cmp(&y.a.uid))
     });
+    // late rows sit at the end, so on-time ranks come out exactly as without them
     for i in 0..rows.len() {
         rows[i].rank = if i > 0 && rows[i].total == rows[i - 1].total { rows[i - 1].rank } else { i + 1 };
     }
 
-    let mut head: Vec<String> = ["rank", "name", "started (IST)", "minutes", "physics", "chemistry", "maths", "total", "submitted", "report link"]
+    let mut head: Vec<String> = ["rank", "name", "started (IST)", "minutes", "physics", "chemistry", "maths", "total", "submitted", "late", "report link"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -311,7 +317,7 @@ pub fn full_csv(key: &Key, test: &Test, attempts: &[Attempt]) -> String {
             _ => String::new(),
         };
         let mut cells = vec![
-            r.rank.to_string(),
+            if a.late { "late".to_string() } else { r.rank.to_string() },
             a.name.clone().unwrap_or_default(),
             started,
             minutes,
@@ -320,6 +326,7 @@ pub fn full_csv(key: &Key, test: &Test, attempts: &[Attempt]) -> String {
             r.m.to_string(),
             r.total.to_string(),
             if a.submitted { "yes" } else { "no" }.to_string(),
+            if a.late { "yes" } else { "no" }.to_string(),
             format!("{SITE}#r/{}__{}", test.id, a.uid),
         ];
         for q in &key.questions {
@@ -406,6 +413,7 @@ pub fn parse_attempts(res: &Value) -> Vec<Attempt> {
                     name: f_str(d, "name").filter(|n| !n.trim().is_empty()),
                     answers: f_str(d, "answers").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
                     submitted: f_bool(d, "submitted"),
+                    late: f_bool(d, "late"),
                     started_at: f_time(d, "startedAt"),
                     submitted_at: f_time(d, "submittedAt"),
                     updated_at: f_time(d, "updatedAt"),
@@ -547,7 +555,26 @@ mod tests {
         assert_eq!(tests.iter().find(|t| t.id == "test1").unwrap().minutes, Some(180));
         assert_eq!(key.questions.len(), 6);
         assert_eq!(max_marks(&key), 24);
-        assert_eq!(attempts.len(), 6);
+        assert_eq!(attempts.len(), 7);
+        // only Gita's doc has late: true; the others have no late field
+        let late: Vec<&str> = attempts.iter().filter(|a| a.late).filter_map(|a| a.name.as_deref()).collect();
+        assert_eq!(late, vec!["Gita"]);
+    }
+
+    #[test]
+    fn late_attempts_stay_off_the_card() {
+        let (tests, key, attempts) = fixture();
+        let test = tests.iter().find(|t| t.id == "test1").unwrap();
+        // Gita took it after the close with full marks: not ranked, not counted
+        let after_close = DateTime::parse_from_rfc3339("2026-12-05T16:00:00Z").unwrap().with_timezone(&Utc);
+        let ranked = rank(&key, test, &attempts, after_close);
+        assert!(!ranked.iter().any(|r| r.name == "Gita"));
+        assert_eq!(ranked[0].name, "Asha");
+        assert_eq!(ranked[0].rank, 1);
+        // Asha, Dev, Bilal, Chen, Esha and (now timed out) Farid
+        assert_eq!(ranked.len(), 6);
+        let (board, _) = card(test, &key, &ranked);
+        assert_eq!(board.footer_left, "6 scored attempts");
     }
 
     #[test]
@@ -614,24 +641,31 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(
             lines[0],
-            "rank,name,started (IST),minutes,physics,chemistry,maths,total,submitted,report link,\
+            "rank,name,started (IST),minutes,physics,chemistry,maths,total,submitted,late,report link,\
              p1 answer,p1 marks,p2 answer,p2 marks,c1 answer,c1 marks,c2 answer,c2 marks,m1 answer,m1 marks,m2 answer,m2 marks"
         );
-        // all 6 attempts, the in-progress one included
-        assert_eq!(lines.len(), 7);
+        // all 7 attempts, the in-progress and late ones included
+        assert_eq!(lines.len(), 8);
         assert_eq!(
             lines[1],
-            "1,Asha,05 Dec 09:05,145,8,8,8,24,yes,https://iteachchem-mocks.web.app/#r/test1__u1,\
+            "1,Asha,05 Dec 09:05,145,8,8,8,24,yes,no,https://iteachchem-mocks.web.app/#r/test1__u1,\
              B,4,7.5,4,A,4,12,4,D,4,-2,4"
         );
         // tie on 15: Dev (more maths) above Bilal, same rank
         assert!(lines[2].starts_with("2,Dev,"));
         assert!(lines[3].starts_with("2,Bilal,"));
         assert!(lines[3].contains(",A,4,,0,"), "blank c2 answer: {}", lines[3]);
-        assert!(lines[4].starts_with("4,\"Chen, \"\"CJ\"\"\",05 Dec 09:15,135,8,3,0,11,yes,"));
+        assert!(lines[4].starts_with("4,\"Chen, \"\"CJ\"\"\",05 Dec 09:15,135,8,3,0,11,yes,no,"));
         // Farid (no name, still in progress, minutes from updatedAt) and Esha (timed out) are both listed
-        assert!(lines.iter().any(|l| l.starts_with("5,,05 Dec 17:20,0,4,0,0,4,no,https://iteachchem-mocks.web.app/#r/test1__u6,B,4")));
-        assert!(lines.iter().any(|l| l.contains(",Esha,") && l.contains(",-6,no,")));
+        assert!(lines.iter().any(|l| l.starts_with("5,,05 Dec 17:20,0,4,0,0,4,no,no,https://iteachchem-mocks.web.app/#r/test1__u6,B,4")));
+        assert!(lines.iter().any(|l| l.contains(",Esha,") && l.contains(",-6,no,no,")));
+        // Gita (late, full marks) comes after every on-time row and doesn't take rank 1
+        assert_eq!(
+            lines[7],
+            "late,Gita,05 Dec 19:30,60,8,8,8,24,yes,yes,https://iteachchem-mocks.web.app/#r/test1__u7,\
+             B,4,7.5,4,A,4,12,4,D,4,-2,4"
+        );
+        assert!(lines[6].starts_with("6,") && lines[6].contains(",Esha,"));
         assert!(!csv.contains('@'));
     }
 

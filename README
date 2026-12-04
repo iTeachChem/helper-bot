@@ -24,7 +24,9 @@ Mock-test leaderboard (+lb mocks)
   Reads tests/, keys/ and attempts/ from the iteachchem-mocks Firestore and
   scores like the site: +4 right, -1 wrong, 0 blank; sorted by total, then
   maths, then physics; equal totals share a rank. Counts submitted attempts
-  and ones whose time is up; attempts still in progress are left out.
+  and ones whose time is up; attempts still in progress are left out, and so
+  are late attempts (late: true, taken after the test closed). The CSV lists
+  late attempts after all on-time rows, ranked "late", with a late column.
   Access is set in config.toml [mocks]: "staff" (default; staff_user_ids and
   staff_roles, currently the iTeachChem account and role) or "everyone".
   In staff mode the card is posted only in mocks.channel_ids and goes to the

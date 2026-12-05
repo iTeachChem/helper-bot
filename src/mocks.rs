@@ -41,6 +41,9 @@ pub struct Question {
     pub correct: Option<i64>,
     #[serde(default)]
     pub answer: Option<f64>,
+    /// dropped question (e.g. out of syllabus): +4 to anyone who answered it
+    #[serde(default)]
+    pub bonus: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,6 +94,9 @@ fn outcome(q: &Question, a: Option<&Value>) -> Outcome {
     };
     if choice.is_none() && value.is_empty() {
         return Outcome::Blank;
+    }
+    if q.bonus {
+        return Outcome::Correct;
     }
     let right = if q.kind == "mcq" {
         choice.is_some() && choice == q.correct
@@ -671,10 +677,22 @@ mod tests {
 
     #[test]
     fn mcq_outcomes() {
-        let q = Question { id: "q".into(), subject: "physics".into(), kind: "mcq".into(), correct: Some(2), answer: None };
+        let q = Question { id: "q".into(), subject: "physics".into(), kind: "mcq".into(), correct: Some(2), answer: None, bonus: false };
         assert_eq!(outcome(&q, Some(&json!({"choice": 2}))), Outcome::Correct);
         assert_eq!(outcome(&q, Some(&json!({"choice": 1}))), Outcome::Incorrect);
         assert_eq!(outcome(&q, Some(&json!({}))), Outcome::Blank);
         assert_eq!(outcome(&q, None), Outcome::Blank);
+    }
+
+    #[test]
+    fn bonus_question_gives_marks_to_any_answer() {
+        let q = Question { id: "q".into(), subject: "physics".into(), kind: "mcq".into(), correct: Some(2), answer: None, bonus: true };
+        assert_eq!(outcome(&q, Some(&json!({"choice": 1}))), Outcome::Correct);
+        assert_eq!(outcome(&q, Some(&json!({"choice": 2}))), Outcome::Correct);
+        assert_eq!(outcome(&q, None), Outcome::Blank);
+        let k: Key = serde_json::from_value(json!({"questions": [
+            {"id": "a", "subject": "physics", "type": "mcq", "correct": 0, "bonus": true},
+            {"id": "b", "subject": "physics", "type": "mcq", "correct": 0}]})).unwrap();
+        assert!(k.questions[0].bonus && !k.questions[1].bonus);
     }
 }

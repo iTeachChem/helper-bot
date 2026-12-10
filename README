@@ -7,10 +7,11 @@ Rust (poise/serenity) Discord bot with a small axum /health endpoint.
   cargo test                # RENDER_OUT=<dir> cargo test also writes sample cards
 
 Layout
-  src/commands/   +ping +help +avatar +unsolved +solved +reopen +stats +lb (doubts / quiz / mocks)
+  src/commands/   +ping +help +avatar +unsolved +solved +reopen +stats +lb (doubts / quiz / mocks) +quiz
   src/events.rs   forum thread greeting, honeypot softban
   src/db.rs       Turso over the HTTP pipeline API
   src/mocks.rs    JEE mock-test scores from Firestore (+lb mocks)
+  src/quiz.rs     daily quiz: posting, answer buttons, reveal, scoring
   src/render/     stats / leaderboard PNG cards
   assets/         fonts and card templates (embedded into the binary)
   tools/          python scripts that regenerate the card templates
@@ -51,6 +52,38 @@ Mock-test leaderboard (+lb mocks)
    If the org blocks key creation ("iam.disableServiceAccountKeyCreation"),
    an org admin has to allow it for this project first.
    Local testing: put FIRESTORE_SA_JSON in .env (gitignored) as one line.
+
+Daily quiz (+quiz)
+  Every day at [quiz] post_time (IST) the bot posts one question per subject
+  (physics, chemistry, maths, biology) in [quiz] channel_id, gap_secs apart.
+  Each post has answer buttons (A-D, or "Answer" for a number) and its own
+  thread. Students get one try; the reply is visible only to them.
+  The next day, before the new question, the bot replies to yesterday's one
+  with the answer, the solution, how many got it right and the practice and
+  video links, removes its buttons, and credits everyone who answered:
+  questions_attempted +1, questions_solved +1 when right, so +lb quiz and
+  +stats count it. Nothing is credited before the reveal.
+  Questions and keys live only in Turso (quiz_bank), never in this repo.
+
+  Staff (same staff as +lb mocks):
+    +quiz load           attach the bank .json; checks every item, loads it,
+                         then deletes the message so the keys stay hidden
+    +quiz status         queue per subject, open questions, last run
+    +quiz preview <id>   the question and its answer by DM
+    +quiz post [subject] post now (all subjects, or one); without a subject
+                         the 7 pm run is skipped that day
+
+  Bank file: a JSON array of
+    {"id": "DQ-PHY-001", "subject": "physics", "seq": 1, "type": "mcq",
+     "stem": "...", "choices": ["...", "...", "...", "..."], "correct": 2,
+     "answer": null, "solution": "...", "chapter": "...",
+     "khan": {"label": "...", "url": "https://..."},
+     "video": {"label": "...", "url": "https://..."} or null,
+     "image": "<base64 PNG>" or null, "solution_image": "<base64 PNG>" or null}
+  "type": "numeric" uses "answer" (a number) instead of choices/correct.
+  Text is plain (Discord shows no LaTeX): x², √, subscripts as digits.
+  The lowest unposted seq of each subject goes out next. Loading an id again
+  updates it.
 
 Credits
   Krishna (github.com/KrishnaSSH)    created the bot; Turso database, honeypot,

@@ -61,6 +61,34 @@ impl MocksConfig {
     }
 }
 
+/// Daily quiz: one question per subject a day, see src/quiz.rs.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct QuizConfig {
+    /// channel the questions go to; 0 = daily quiz off
+    pub channel_id: u64,
+    /// IST, "HH:MM"
+    pub post_time: String,
+    /// seconds between the subjects' posts
+    pub gap_secs: u64,
+    /// posting order; each needs questions in the bank
+    pub subjects: Vec<String>,
+    /// role pinged on the first post of the day; 0 = no ping
+    pub role_id: u64,
+}
+
+impl Default for QuizConfig {
+    fn default() -> Self {
+        Self {
+            channel_id: 0,
+            post_time: "19:00".into(),
+            gap_secs: 120,
+            subjects: vec!["physics".into(), "chemistry".into(), "maths".into(), "biology".into()],
+            role_id: 0,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default = "default_prefix")]
@@ -78,6 +106,8 @@ pub struct Config {
     pub cooldown_exempt: CooldownExemptConfig,
     #[serde(default)]
     pub mocks: MocksConfig,
+    #[serde(default)]
+    pub quiz: QuizConfig,
 }
 
 fn default_prefix() -> String {
@@ -132,5 +162,8 @@ mod tests {
         assert!(!cfg.mocks.is_public());
         assert_eq!(cfg.mocks.staff_user_ids, vec![1035556259417571408]);
         assert_eq!(cfg.mocks.staff_roles, vec!["iTeachChem".to_string()]);
+        assert_eq!(cfg.quiz.post_time, "19:00");
+        assert_eq!(cfg.quiz.gap_secs, 120);
+        assert_eq!(cfg.quiz.subjects, vec!["physics", "chemistry", "maths", "biology"]);
     }
 }

@@ -1,4 +1,5 @@
 mod misc;
+mod quiz;
 mod solved;
 mod stats;
 
@@ -20,6 +21,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         solved::reopen(),
         stats::stats(),
         stats::lb(),
+        quiz::quiz(),
     ]
 }
 

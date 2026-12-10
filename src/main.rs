@@ -6,6 +6,7 @@ mod events;
 mod health;
 mod log;
 mod mocks;
+mod quiz;
 mod render;
 
 use std::sync::Arc;
@@ -71,9 +72,10 @@ async fn main() -> anyhow::Result<()> {
             event_handler: |ctx, event, _framework, data| Box::pin(events::handle(ctx, event, data)),
             ..Default::default()
         })
-        .setup(|_ctx, ready, _framework| {
+        .setup(|ctx, ready, _framework| {
             Box::pin(async move {
                 tracing::info!("bot: logged in as {} (id: {})", ready.user.name, ready.user.id);
+                tokio::spawn(quiz::scheduler(ctx.http.clone(), data.db.clone(), data.config.clone()));
                 Ok(data)
             })
         })

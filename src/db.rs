@@ -184,12 +184,25 @@ impl Db {
     }
 
     async fn exec(&self, sql: &str, params: &[Value]) -> anyhow::Result<Vec<Row>> {
-        let stmt = json!({"sql": sql, "args": params.iter().map(Value::to_arg).collect::<Vec<_>>()});
-        self.run(vec![stmt]).await?.into_iter().next().ok_or_else(|| anyhow!("Turso: empty result"))
+        self.run(vec![Self::stmt(sql, params)]).await?.into_iter().next().ok_or_else(|| anyhow!("Turso: empty result"))
+    }
+
+    pub(crate) fn stmt(sql: &str, params: &[Value]) -> Json {
+        json!({"sql": sql, "args": params.iter().map(Value::to_arg).collect::<Vec<_>>()})
+    }
+
+    /// One statement, its rows (for other modules' queries).
+    pub(crate) async fn query(&self, sql: &str, params: &[Value]) -> anyhow::Result<Vec<Row>> {
+        self.exec(sql, params).await
+    }
+
+    /// Several statements in one round trip.
+    pub(crate) async fn run_stmts(&self, stmts: Vec<Json>) -> anyhow::Result<Vec<Vec<Row>>> {
+        self.run(stmts).await
     }
 
     pub async fn init(&self) -> anyhow::Result<()> {
-        self.run(SCHEMA.iter().map(|sql| json!({ "sql": sql })).collect()).await?;
+        self.run(SCHEMA.iter().chain(crate::quiz::SCHEMA).map(|sql| json!({ "sql": sql })).collect()).await?;
         tracing::info!("db: tables verified");
         Ok(())
     }

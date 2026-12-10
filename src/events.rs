@@ -14,6 +14,16 @@ pub async fn handle(ctx: &serenity::Context, event: &serenity::FullEvent, data: 
     match event {
         serenity::FullEvent::ThreadCreate { thread } => on_thread_create(ctx, thread, data).await,
         serenity::FullEvent::Message { new_message } => honeypot(ctx, new_message, data).await,
+        serenity::FullEvent::InteractionCreate { interaction } => {
+            let res = match interaction {
+                serenity::Interaction::Component(c) => crate::quiz::on_component(ctx, c, &data.db).await,
+                serenity::Interaction::Modal(m) => crate::quiz::on_modal(ctx, m, &data.db).await,
+                _ => Ok(()),
+            };
+            if let Err(e) = res {
+                tracing::error!("quiz: interaction failed: {e:#}");
+            }
+        }
         _ => {}
     }
     Ok(())

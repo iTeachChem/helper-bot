@@ -201,7 +201,7 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
 }
 
 /// Staff for `+lb mocks`: the listed users, or anyone with one of the listed roles.
-async fn is_mocks_staff(ctx: Context<'_>) -> bool {
+pub(super) async fn is_mocks_staff(ctx: Context<'_>) -> bool {
     let cfg = &ctx.data().config;
     if cfg.mocks.staff_user_ids.contains(&ctx.author().id.get()) {
         return true;

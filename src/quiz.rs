@@ -717,7 +717,7 @@ async fn record(db: &Db, qid: &str, user: &serenity::User, answer: &str) -> anyh
     let Some(q) = db.quiz_question(qid).await? else { bail!("question {qid} not in the bank") };
     let correct = is_correct(&q, answer);
     Ok(match db.quiz_answer(qid, user.id.get(), &user.name, answer, correct).await? {
-        None => format!("Locked in: **{answer}**. The answer comes with tomorrow's questions."),
+        None => format!("Saved: you chose **{answer}**. Only you can see this. The answer comes with tomorrow's questions."),
         Some(earlier) => format!("You already answered this one: **{earlier}**. One try each."),
     })
 }

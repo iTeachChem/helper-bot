@@ -155,7 +155,7 @@ mod tests {
         let cfg = Config::load("config.toml").unwrap();
         assert_eq!(cfg.prefix, "+");
         assert_eq!(cfg.forum.tag_roles.len(), 4);
-        assert_eq!(cfg.forum.tag_roles[&1226385419860447313], 1227988359910260737);
+        assert_eq!(cfg.forum.tag_roles[&1571585731158089761], 1227988359910260737);
         assert!(cfg.is_cooldown_exempt(989106479699210310));
         assert_eq!(cfg.excluded, vec!["iteachchem".to_string()]);
         assert_eq!(cfg.mocks.project_id, "iteachchem-mocks");

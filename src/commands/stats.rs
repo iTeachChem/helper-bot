@@ -229,6 +229,11 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(
         ctx.say("the mock-test leaderboard is staff-only for now.").await?;
         return Ok(());
     }
+    // the CSV has every student's answers: staff only, whatever the access setting
+    if full && !is_mocks_staff(ctx).await {
+        ctx.say("the full CSV is for staff. `+lb mocks` shows the leaderboard.").await?;
+        return Ok(());
+    }
     let Some(fs) = ctx.data().firestore.as_ref() else {
         ctx.say("the mock-test leaderboard isn't set up yet.").await?;
         return Ok(());

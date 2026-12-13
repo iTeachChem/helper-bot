@@ -479,6 +479,103 @@ impl Db {
     }
 }
 
+// ---------- bank channel and status ----------
+
+const BANK_SEEN: &str = "quiz_bank_seen";
+
+/// Load the day files uploaded to the bank channel since the last sync, then post
+/// what was loaded and the queue there. Returns a short summary, or None when
+/// there was nothing new.
+pub async fn sync_bank(http: &serenity::Http, db: &Db, qc: &QuizConfig) -> anyhow::Result<Option<String>> {
+    if qc.bank_channel_id == 0 {
+        return Ok(None);
+    }
+    let channel = serenity::ChannelId::new(qc.bank_channel_id);
+    let seen: u64 = db.meta_get(BANK_SEEN).await?.and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut msgs = channel.messages(http, serenity::GetMessages::new().limit(100)).await?;
+    msgs.retain(|m| m.id.get() > seen);
+    if msgs.is_empty() {
+        return Ok(None);
+    }
+    msgs.sort_by_key(|m| m.id);
+    let newest = msgs.last().map(|m| m.id.get()).unwrap_or(seen);
+    let mut loaded: Vec<String> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    for m in msgs.iter().filter(|m| qc.bank_author_ids.contains(&m.author.id.get())) {
+        for a in m.attachments.iter().filter(|a| a.filename.ends_with(".json")) {
+            let file: DayFile = match a.download().await.map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?)) {
+                Ok(f) => f,
+                Err(e) => {
+                    problems.push(format!("{}: {e}", a.filename));
+                    continue;
+                }
+            };
+            match day_items(&a.filename, &file, &qc.subjects) {
+                Ok(items) => {
+                    db.quiz_upsert(&items, qc.channel_id).await?;
+                    let posted = items.iter().filter(|i| i.posted.is_some()).count();
+                    loaded.push(match (items.first(), posted) {
+                        (Some(i), 0) => i.date.clone(),
+                        (Some(i), n) => format!("{} ({n} already posted)", i.date),
+                        (None, _) => a.filename.clone(),
+                    });
+                }
+                Err(mut e) => problems.append(&mut e),
+            }
+        }
+    }
+    db.meta_set(BANK_SEEN, &newest.to_string()).await?;
+    if loaded.is_empty() && problems.is_empty() {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    if !loaded.is_empty() {
+        text.push_str(&format!("Loaded: {}.\n", loaded.join(", ")));
+    }
+    if !problems.is_empty() {
+        text.push_str(&format!("Not loaded ({}):\n{}\n", problems.len(), problems.iter().take(10).cloned().collect::<Vec<_>>().join("\n")));
+    }
+    text.push_str(&status_text(db, qc).await);
+    for part in split_message(&text) {
+        if let Err(e) = channel.send_message(http, serenity::CreateMessage::new().content(part)).await {
+            tracing::warn!("quiz: could not post the bank status: {e}");
+        }
+    }
+    Ok(Some(text))
+}
+
+/// The queue and the open questions, as `+quiz status` shows them.
+pub async fn status_text(db: &Db, qc: &QuizConfig) -> String {
+    let now = ist_now();
+    let today = now.date_naive().to_string();
+    let mut lines = vec![if qc.channel_id == 0 {
+        "Daily quiz is **off**: set `[quiz] channel_id` in config.toml.".to_string()
+    } else {
+        format!(
+            "Posts at **{} IST** in <#{}>, {} s apart; reveals only, no new questions on: {}.",
+            qc.post_time,
+            qc.channel_id,
+            qc.gap_secs,
+            reveal_only_day(qc).map_or("none".to_string(), |d| d.to_string())
+        )
+    }];
+    let last = db.meta_get(LAST_DAY).await.ok().flatten().unwrap_or_else(|| "never".into());
+    lines.push(format!("Last daily run: {last}. Today: {today}."));
+    match db.quiz_upcoming(&today).await {
+        Ok(days) if !days.is_empty() => {
+            let list: Vec<String> = days.iter().map(|r| format!("{} ({})", get_s(r, "date"), get_i(r, "n"))).collect();
+            lines.push(format!("Queued: {}", list.join(", ")));
+        }
+        Ok(_) => lines.push("Queued: **nothing**. Upload the next day files.".into()),
+        Err(e) => lines.push(format!("Queued: couldn't read ({e}).")),
+    }
+    for s in &qc.subjects {
+        let open = db.quiz_open(s, "9999-12-31").await.map(|v| v.len()).unwrap_or(0);
+        lines.push(format!("{s}: {open} waiting for the reveal"));
+    }
+    lines.join("\n")
+}
+
 // ---------- posting ----------
 
 const LAST_DAY: &str = "quiz_last_day";
@@ -495,7 +592,15 @@ pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
         return;
     };
     tracing::info!("quiz: daily at {} IST in channel {}, reveal only on {:?}", qc.post_time, qc.channel_id, reveal_only_day(qc));
+    let mut ticks: u64 = 0;
     loop {
+        // the bank channel: at start, then every 5 minutes
+        if ticks % 10 == 0 {
+            if let Err(e) = sync_bank(&http, &db, qc).await {
+                tracing::warn!("quiz: bank sync failed: {e:#}");
+            }
+        }
+        ticks += 1;
         tokio::time::sleep(TICK).await;
         let now = ist_now();
         if now.time() < at {
@@ -515,8 +620,17 @@ pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
             tracing::warn!("quiz: could not set {LAST_DAY}: {e:#}");
             continue;
         }
+        if let Err(e) = sync_bank(&http, &db, qc).await {
+            tracing::warn!("quiz: bank sync failed: {e:#}");
+        }
         let report = run_cycle(&http, &db, qc, None).await;
         tracing::info!("quiz: daily cycle done: {}", report.join("; "));
+        if qc.bank_channel_id != 0 {
+            let text = format!("Daily run {today}: {}", report.join("; "));
+            let _ = serenity::ChannelId::new(qc.bank_channel_id)
+                .send_message(&http, serenity::CreateMessage::new().content(text))
+                .await;
+        }
     }
 }
 

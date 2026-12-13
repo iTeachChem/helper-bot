@@ -75,6 +75,10 @@ pub struct QuizConfig {
     pub subjects: Vec<String>,
     /// weekday with the reveal but no new questions ("Sun"); "" = new questions every day
     pub reveal_only_weekday: String,
+    /// private staff channel the day files are uploaded to; 0 = only `+quiz load`
+    pub bank_channel_id: u64,
+    /// who may upload day files there (users or bots)
+    pub bank_author_ids: Vec<u64>,
 }
 
 impl Default for QuizConfig {
@@ -85,6 +89,8 @@ impl Default for QuizConfig {
             gap_secs: 120,
             subjects: vec!["physics".into(), "chemistry".into(), "maths".into(), "biology".into()],
             reveal_only_weekday: "Sun".into(),
+            bank_channel_id: 0,
+            bank_author_ids: vec![],
         }
     }
 }
@@ -159,7 +165,7 @@ mod tests {
         assert!(cfg.is_cooldown_exempt(989106479699210310));
         assert_eq!(cfg.excluded, vec!["iteachchem".to_string()]);
         assert_eq!(cfg.mocks.project_id, "iteachchem-mocks");
-        assert!(!cfg.mocks.is_public());
+        assert!(cfg.mocks.is_public());
         assert_eq!(cfg.mocks.staff_user_ids, vec![1035556259417571408]);
         assert_eq!(cfg.mocks.staff_roles, vec!["iTeachChem".to_string()]);
         assert_eq!(cfg.quiz.post_time, "19:00");
@@ -167,5 +173,6 @@ mod tests {
         assert_eq!(cfg.quiz.subjects, vec!["physics", "chemistry", "maths", "biology"]);
         assert_eq!(cfg.quiz.channel_id, 1571585796400611378);
         assert_eq!(cfg.quiz.reveal_only_weekday, "Sun");
+        assert_eq!(cfg.quiz.bank_channel_id, 1581816410076741834);
     }
 }

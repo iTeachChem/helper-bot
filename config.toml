@@ -44,8 +44,8 @@ post_time = "19:00"
 # seconds between the subjects' posts
 gap_secs = 120
 subjects = ["physics", "chemistry", "maths", "biology"]
-# no questions and no reveal on this day; its reveal waits for the next posting day. "" = every day
-skip_weekday = "Sun"
+# this day gets the reveal of the day before but no new questions. "" = new questions every day
+reveal_only_weekday = "Sun"
 
 [cooldown_exempt_ids]
 user_ids = [

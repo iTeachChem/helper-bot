@@ -1,8 +1,8 @@
-//! Daily quiz: one question per subject every posting day (all but
-//! `skip_weekday`), posted in one channel a few minutes apart, each with its own
-//! answer buttons and discussion thread. At the next posting time the bot puts
-//! the answer and solution inside each open question's thread, credits
-//! `+lb quiz`, and posts the new questions.
+//! Daily quiz: one question per subject every day except `reveal_only_weekday`,
+//! posted in one channel a few minutes apart, each with its own answer buttons
+//! and discussion thread. Every evening the bot first puts the answer and
+//! solution inside each open question's thread and credits `+lb quiz`, then
+//! posts the new questions (none on the reveal-only day).
 //!
 //! Questions and keys live only in Turso (`quiz_bank`), loaded by staff with
 //! `+quiz load` and the day files (`YYYY-MM-DD.json`), because this repo is public.
@@ -162,22 +162,14 @@ pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
 }
 
-/// The configured day off, if any ("Sun", "sunday"; "" = none).
-pub fn skip_day(qc: &QuizConfig) -> Option<Weekday> {
-    qc.skip_weekday.trim().parse().ok()
+/// The day with reveals but no new questions, if any ("Sun", "sunday"; "" = none).
+pub fn reveal_only_day(qc: &QuizConfig) -> Option<Weekday> {
+    qc.reveal_only_weekday.trim().parse().ok()
 }
 
-/// When the next reveal is, seen from `today`: "tomorrow" or "on Monday".
-pub fn next_post_label(today: NaiveDate, skip: Option<Weekday>) -> String {
-    let mut d = today.succ_opt().unwrap_or(today);
-    if Some(d.weekday()) == skip {
-        d = d.succ_opt().unwrap_or(d);
-    }
-    if d == today.succ_opt().unwrap_or(today) {
-        "tomorrow".into()
-    } else {
-        format!("on {}", d.format("%A"))
-    }
+/// Whether new questions go out on `date` (reveals go out every day).
+pub fn posts_new(qc: &QuizConfig, date: NaiveDate) -> bool {
+    Some(date.weekday()) != reveal_only_day(qc)
 }
 
 fn subject_name(s: &str) -> String {
@@ -216,14 +208,14 @@ pub fn is_correct(kind: &str, key: &str, given: &str) -> bool {
 // ---------- messages ----------
 
 /// The question message text: the day file's post and the bot's answer line.
-pub fn question_text(q: &Row, when: &str, time: &str) -> String {
+pub fn question_text(q: &Row, time: &str) -> String {
     let how = if get_s(q, "kind") == "mcq" {
         "Answer with the buttons below"
     } else {
         "Press **Answer** below and type the number"
     };
     format!(
-        "{}\n\n{how}. One try; only you see your choice. Answer + solution in the thread {when} at {time}.",
+        "{}\n\n{how}. One try; only you see your choice. Answer + solution in the thread tomorrow at {time}.",
         get_s(q, "post")
     )
 }
@@ -491,7 +483,7 @@ impl Db {
 
 const LAST_DAY: &str = "quiz_last_day";
 
-/// Checks every 30 s; at `post_time` (IST) on a posting day runs that day's cycle once.
+/// Checks every 30 s; at `post_time` (IST) runs that day's cycle once.
 pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
     let qc = &config.quiz;
     if qc.channel_id == 0 {
@@ -502,11 +494,11 @@ pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
         tracing::error!("quiz: post_time '{}' is not HH:MM; daily quiz off", qc.post_time);
         return;
     };
-    tracing::info!("quiz: daily at {} IST in channel {}, day off {:?}", qc.post_time, qc.channel_id, skip_day(qc));
+    tracing::info!("quiz: daily at {} IST in channel {}, reveal only on {:?}", qc.post_time, qc.channel_id, reveal_only_day(qc));
     loop {
         tokio::time::sleep(TICK).await;
         let now = ist_now();
-        if now.time() < at || Some(now.weekday()) == skip_day(qc) {
+        if now.time() < at {
             continue;
         }
         let today = now.date_naive().to_string();
@@ -534,12 +526,12 @@ pub async fn mark_today(db: &Db) -> anyhow::Result<()> {
 }
 
 /// For each subject in order (or just `only`): reveal its open questions from
-/// earlier days in their threads, then post today's question, `gap_secs` apart.
-/// Returns one line per subject.
+/// earlier days in their threads, then post today's question, `gap_secs` apart
+/// (no new questions on the reveal-only day). Returns one line per subject.
 pub async fn run_cycle(http: &serenity::Http, db: &Db, qc: &QuizConfig, only: Option<&str>) -> Vec<String> {
     let now = ist_now();
     let today = now.date_naive();
-    let when = next_post_label(today, skip_day(qc));
+    let new = posts_new(qc, today);
     let date = today.to_string();
     let mut report = Vec::new();
     let mut posted_any = false;
@@ -559,12 +551,17 @@ pub async fn run_cycle(http: &serenity::Http, db: &Db, qc: &QuizConfig, only: Op
             }
             Err(e) => tracing::error!("quiz: open questions for {subject}: {e:#}"),
         }
+        if !new {
+            line.push_str(" no new questions today");
+            report.push(line);
+            continue;
+        }
         match db.quiz_unposted(&date, subject).await {
             Ok(Some(q)) => {
                 if posted_any {
                     tokio::time::sleep(Duration::from_secs(qc.gap_secs)).await;
                 }
-                match post(http, db, qc, &q, &when).await {
+                match post(http, db, qc, &q).await {
                     Ok(()) => {
                         line.push_str(" posted today's");
                         posted_any = true;
@@ -583,10 +580,10 @@ pub async fn run_cycle(http: &serenity::Http, db: &Db, qc: &QuizConfig, only: Op
     report
 }
 
-async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row, when: &str) -> anyhow::Result<()> {
+async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row) -> anyhow::Result<()> {
     let channel = serenity::ChannelId::new(qc.channel_id);
     let qid = get_s(q, "qid");
-    let text = question_text(q, when, &qc.post_time);
+    let text = question_text(q, &qc.post_time);
     let sent = channel
         .send_message(http, serenity::CreateMessage::new().content(text).components(buttons(q)))
         .await?;
@@ -755,14 +752,17 @@ mod tests {
     }
 
     #[test]
-    fn labels_next_post() {
+    fn sunday_is_reveal_only() {
+        let mut qc = QuizConfig::default();
+        assert_eq!(reveal_only_day(&qc), Some(Weekday::Sun));
         let sat = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
-        assert_eq!(next_post_label(sat, Some(Weekday::Sun)), "on Monday");
-        let mon = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        assert_eq!(next_post_label(mon, Some(Weekday::Sun)), "tomorrow");
-        assert_eq!(next_post_label(sat, None), "tomorrow");
-        let qc = QuizConfig::default();
-        assert_eq!(skip_day(&qc), Some(Weekday::Sun));
+        let sun = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let mon = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        assert!(posts_new(&qc, sat));
+        assert!(!posts_new(&qc, sun));
+        assert!(posts_new(&qc, mon));
+        qc.reveal_only_weekday = String::new();
+        assert!(posts_new(&qc, sun));
     }
 
     #[test]

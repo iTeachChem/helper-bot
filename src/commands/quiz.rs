@@ -39,11 +39,11 @@ async fn status(ctx: Context<'_>) -> Result<(), Error> {
         "Daily quiz is **off**: set `[quiz] channel_id` in config.toml.".to_string()
     } else {
         format!(
-            "Posts at **{} IST** in <#{}>, {} s apart; day off: {}.",
+            "Posts at **{} IST** in <#{}>, {} s apart; reveals only, no new questions on: {}.",
             qc.post_time,
             qc.channel_id,
             qc.gap_secs,
-            quiz::skip_day(qc).map_or("none".to_string(), |d| d.to_string())
+            quiz::reveal_only_day(qc).map_or("none".to_string(), |d| d.to_string())
         )
     }];
     let last = data.db.meta_get("quiz_last_day").await.ok().flatten().unwrap_or_else(|| "never".into());
@@ -135,15 +135,12 @@ async fn preview(ctx: Context<'_>, date: Option<&str>) -> Result<(), Error> {
         return Ok(());
     }
     let qc = &ctx.data().config.quiz;
-    let when = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .map(|d| quiz::next_post_label(d, quiz::skip_day(qc)))
-        .unwrap_or_else(|_| "tomorrow".into());
     let mut sent_ok = true;
     for s in &qc.subjects {
         let Some(q) = rows.iter().find(|r| r.get("subject").map(|v| v.as_str()) == Some(s.as_str())) else { continue };
         let text = format!(
             "{}\n\n**Key: {}**\n\n{}",
-            quiz::question_text(q, &when, &qc.post_time),
+            quiz::question_text(q, &qc.post_time),
             q.get("key").map(|v| v.as_str()).unwrap_or(""),
             quiz::reveal_text(q, None)
         );
@@ -173,7 +170,7 @@ async fn post_now(ctx: Context<'_>, only: Option<String>) -> Result<(), Error> {
     }
     ctx.say(match &only {
         Some(s) => format!("revealing open {s} questions and posting today's {s} question now."),
-        None => "revealing open questions and posting today's now; the timed run is skipped for today.".into(),
+        None => "revealing open questions and posting today's (none on the reveal-only day) now; the timed run is skipped for today.".into(),
     })
     .await?;
     let report = quiz::run_cycle(ctx.http(), &data.db, &data.config.quiz, only.as_deref()).await;

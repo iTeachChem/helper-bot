@@ -73,9 +73,8 @@ pub struct QuizConfig {
     pub gap_secs: u64,
     /// posting order; each needs questions in the bank
     pub subjects: Vec<String>,
-    /// weekday with no questions and no reveal ("Sun"); "" = post every day.
-    /// That day's reveal waits for the next posting day.
-    pub skip_weekday: String,
+    /// weekday with the reveal but no new questions ("Sun"); "" = new questions every day
+    pub reveal_only_weekday: String,
 }
 
 impl Default for QuizConfig {
@@ -85,7 +84,7 @@ impl Default for QuizConfig {
             post_time: "19:00".into(),
             gap_secs: 120,
             subjects: vec!["physics".into(), "chemistry".into(), "maths".into(), "biology".into()],
-            skip_weekday: "Sun".into(),
+            reveal_only_weekday: "Sun".into(),
         }
     }
 }
@@ -167,6 +166,6 @@ mod tests {
         assert_eq!(cfg.quiz.gap_secs, 120);
         assert_eq!(cfg.quiz.subjects, vec!["physics", "chemistry", "maths", "biology"]);
         assert_eq!(cfg.quiz.channel_id, 1571585796400611378);
-        assert_eq!(cfg.quiz.skip_weekday, "Sun");
+        assert_eq!(cfg.quiz.reveal_only_weekday, "Sun");
     }
 }

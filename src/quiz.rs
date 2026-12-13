@@ -1,17 +1,17 @@
-//! Daily quiz: one question per subject every day, posted in one channel a few
-//! minutes apart, each with its own answer buttons and discussion thread. The
-//! next day the bot posts the answer and solution, credits `+lb quiz`, and
-//! posts the new questions.
+//! Daily quiz: one question per subject every posting day (all but
+//! `skip_weekday`), posted in one channel a few minutes apart, each with its own
+//! answer buttons and discussion thread. At the next posting time the bot puts
+//! the answer and solution inside each open question's thread, credits
+//! `+lb quiz`, and posts the new questions.
 //!
 //! Questions and keys live only in Turso (`quiz_bank`), loaded by staff with
-//! `+quiz load` and a JSON file, because this repo is public.
+//! `+quiz load` and the day files (`YYYY-MM-DD.json`), because this repo is public.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
-use base64::Engine as _;
-use chrono::{DateTime, FixedOffset, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Utc, Weekday};
 use poise::serenity_prelude as serenity;
 use serde::Deserialize;
 
@@ -20,107 +20,135 @@ use crate::db::{Db, Row, Value};
 
 const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
 const TICK: Duration = Duration::from_secs(30);
+const LIMIT: usize = 2000;
 
-// ---------- bank file ----------
+// ---------- day files ----------
 
+/// One day file: `YYYY-MM-DD.json`, the date taken from the file name.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Link {
-    pub label: String,
-    pub url: String,
+pub struct DayFile {
+    pub questions: Vec<DayQuestion>,
 }
 
-/// One question in a `+quiz load` file.
 #[derive(Debug, Clone, Deserialize)]
-pub struct BankItem {
-    pub id: String,
+pub struct DayQuestion {
     pub subject: String,
-    /// order within its subject: the lowest unposted seq goes out next
-    pub seq: i64,
-    /// "mcq" or "numeric"
+    /// "mcq" or "numerical"
     #[serde(rename = "type")]
     pub kind: String,
-    pub stem: String,
+    /// "A"-"D" for mcq, a number for numerical
+    pub key: String,
+    /// the question message, Discord markdown
+    pub post: String,
+    /// the answer and solution, Discord markdown
+    pub reveal: String,
+    /// set when the question was already posted (by the PC runner)
     #[serde(default)]
-    pub choices: Vec<String>,
-    /// mcq: index 0-3 of the right choice
+    pub message_id: Option<String>,
     #[serde(default)]
-    pub correct: Option<i64>,
-    /// numeric: the answer as a number
+    pub thread_id: Option<String>,
     #[serde(default)]
-    pub answer: Option<f64>,
-    pub solution: String,
-    #[serde(default)]
-    pub chapter: String,
-    #[serde(default)]
-    pub khan: Option<Link>,
-    #[serde(default)]
-    pub video: Option<Link>,
-    /// question figure, PNG as base64
-    #[serde(default)]
-    pub image: Option<String>,
-    /// solution figure, PNG as base64
-    #[serde(default)]
-    pub solution_image: Option<String>,
+    pub reveal_id: Option<String>,
 }
 
-/// Problems that stop a file from loading. Empty means it is fine.
-pub fn validate(items: &[BankItem], subjects: &[String]) -> Vec<String> {
-    let mut errs = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for q in items {
-        let id = &q.id;
-        if id.is_empty() || id.len() > 40 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            errs.push(format!("{id}: id must be 1-40 letters, digits, - or _"));
-        }
-        if !seen.insert(id.clone()) {
-            errs.push(format!("{id}: id appears twice"));
-        }
-        if !subjects.iter().any(|s| s == &q.subject) {
-            errs.push(format!("{id}: subject '{}' is not in [quiz] subjects", q.subject));
-        }
-        if q.stem.trim().is_empty() || q.solution.trim().is_empty() {
-            errs.push(format!("{id}: empty stem or solution"));
-        }
-        if q.stem.len() + q.choices.iter().map(|c| c.len() + 8).sum::<usize>() > 3800 {
-            errs.push(format!("{id}: stem and choices are too long for one embed"));
-        }
-        if q.solution.len() > 3000 {
-            errs.push(format!("{id}: solution is over 3000 characters"));
-        }
-        match q.kind.as_str() {
-            "mcq" => {
-                if q.choices.len() != 4 {
-                    errs.push(format!("{id}: an mcq needs 4 choices"));
-                }
-                if !matches!(q.correct, Some(0..=3)) {
-                    errs.push(format!("{id}: an mcq needs correct 0-3"));
-                }
-            }
-            "numeric" => {
-                if q.answer.is_none() {
-                    errs.push(format!("{id}: a numeric question needs answer"));
-                }
-            }
-            other => errs.push(format!("{id}: type '{other}' must be mcq or numeric")),
-        }
-        for (name, img) in [("image", &q.image), ("solution_image", &q.solution_image)] {
-            if let Some(b64) = img {
-                match base64::engine::general_purpose::STANDARD.decode(b64) {
-                    Ok(bytes) if bytes.starts_with(b"\x89PNG") => {}
-                    _ => errs.push(format!("{id}: {name} is not a base64 PNG")),
-                }
-            }
-        }
-        for link in [&q.khan, &q.video].into_iter().flatten() {
-            if !link.url.starts_with("https://") {
-                errs.push(format!("{id}: link '{}' must start with https://", link.url));
-            }
+/// One question ready for the bank.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BankItem {
+    pub qid: String,
+    pub date: String,
+    pub subject: String,
+    pub kind: String,
+    pub key: String,
+    pub post: String,
+    pub reveal: String,
+    /// (message, thread, revealed) when it was posted before the bot took over
+    pub posted: Option<(u64, u64, bool)>,
+}
+
+/// The date in a day file's name, e.g. "2026-12-15.json".
+pub fn file_date(name: &str) -> Option<NaiveDate> {
+    let stem = name.rsplit(['/', '\\']).next()?.strip_suffix(".json")?;
+    NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok()
+}
+
+/// The PC runner's posts end with a poll or spoiler instruction; the bot has buttons instead.
+pub fn strip_instructions(post: &str) -> String {
+    let mut paras: Vec<&str> = post.trim().split("\n\n").collect();
+    while let Some(last) = paras.last() {
+        let l = last.trim_start();
+        if l.starts_with("Vote in the poll") || l.starts_with("Reply in the thread") {
+            paras.pop();
+        } else {
+            break;
         }
     }
-    errs
+    paras.join("\n\n")
 }
 
-// ---------- helpers ----------
+/// Turn a day file into bank items, or the problems that stop it loading.
+pub fn day_items(name: &str, file: &DayFile, subjects: &[String]) -> Result<Vec<BankItem>, Vec<String>> {
+    let Some(date) = file_date(name) else {
+        return Err(vec![format!("{name}: the file name must be the date, like 2026-12-15.json")]);
+    };
+    let date = date.to_string();
+    let mut errs = Vec::new();
+    let mut items = Vec::new();
+    for q in &file.questions {
+        let subject = q.subject.trim().to_lowercase();
+        let tag = format!("{date} {subject}");
+        if !subjects.contains(&subject) {
+            errs.push(format!("{tag}: subject is not in [quiz] subjects"));
+        }
+        if items.iter().any(|i: &BankItem| i.subject == subject) {
+            errs.push(format!("{tag}: two questions for one subject"));
+        }
+        let key = q.key.trim().to_string();
+        let kind = match q.kind.trim() {
+            "mcq" => {
+                if !LETTERS.contains(&key.to_uppercase().as_str()) {
+                    errs.push(format!("{tag}: mcq key must be A, B, C or D"));
+                }
+                "mcq"
+            }
+            "numerical" | "numeric" => {
+                if key.parse::<f64>().is_err() {
+                    errs.push(format!("{tag}: numerical key must be a number"));
+                }
+                "numerical"
+            }
+            other => {
+                errs.push(format!("{tag}: type '{other}' must be mcq or numerical"));
+                "mcq"
+            }
+        };
+        let post = strip_instructions(&q.post);
+        if post.is_empty() || q.reveal.trim().is_empty() {
+            errs.push(format!("{tag}: empty post or reveal"));
+        }
+        if post.chars().count() > 1700 {
+            errs.push(format!("{tag}: post is over 1700 characters"));
+        }
+        let id = |s: &Option<String>| s.as_deref().and_then(|v| v.trim().parse::<u64>().ok());
+        let posted = id(&q.message_id).map(|m| (m, id(&q.thread_id).unwrap_or(m), q.reveal_id.is_some()));
+        items.push(BankItem {
+            qid: format!("{date}-{subject}"),
+            date: date.clone(),
+            subject,
+            kind: kind.into(),
+            key: if kind == "mcq" { key.to_uppercase() } else { key },
+            post,
+            reveal: q.reveal.trim().to_string(),
+            posted,
+        });
+    }
+    if errs.is_empty() {
+        Ok(items)
+    } else {
+        Err(errs)
+    }
+}
+
+// ---------- time ----------
 
 pub fn ist() -> FixedOffset {
     FixedOffset::east_opt(5 * 3600 + 1800).unwrap()
@@ -134,6 +162,24 @@ pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
 }
 
+/// The configured day off, if any ("Sun", "sunday"; "" = none).
+pub fn skip_day(qc: &QuizConfig) -> Option<Weekday> {
+    qc.skip_weekday.trim().parse().ok()
+}
+
+/// When the next reveal is, seen from `today`: "tomorrow" or "on Monday".
+pub fn next_post_label(today: NaiveDate, skip: Option<Weekday>) -> String {
+    let mut d = today.succ_opt().unwrap_or(today);
+    if Some(d.weekday()) == skip {
+        d = d.succ_opt().unwrap_or(d);
+    }
+    if d == today.succ_opt().unwrap_or(today) {
+        "tomorrow".into()
+    } else {
+        format!("on {}", d.format("%A"))
+    }
+}
+
 fn subject_name(s: &str) -> String {
     match s {
         "maths" | "math" | "mathematics" => "Maths".into(),
@@ -144,193 +190,113 @@ fn subject_name(s: &str) -> String {
     }
 }
 
-fn subject_colour(s: &str) -> u32 {
-    match s {
-        "physics" => 0x3B7DD8,
-        "chemistry" => 0x2E9E6A,
-        "maths" => 0xC9822B,
-        "biology" => 0x9C5BC9,
-        _ => 0x808080,
-    }
-}
-
-/// Bank text is plain: keep Discord from reading * _ ~ | ` as formatting.
-pub fn escape_md(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '*' | '_' | '~' | '|' | '`' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
+// ---------- rows ----------
 
 fn get_s(r: &Row, k: &str) -> String {
     r.get(k).map(|v| v.as_str().to_string()).unwrap_or_default()
-}
-
-fn get_opt(r: &Row, k: &str) -> Option<String> {
-    r.get(k).map(|v| v.as_str().to_string()).filter(|s| !s.is_empty())
 }
 
 fn get_i(r: &Row, k: &str) -> i64 {
     r.get(k).map_or(0, |v| v.as_i64())
 }
 
-fn choices(r: &Row) -> Vec<String> {
-    serde_json::from_str(&get_s(r, "choices")).unwrap_or_default()
-}
-
-/// Numeric answers match within a small tolerance; mcq answers are the letter.
-pub fn is_correct(q: &Row, given: &str) -> bool {
-    match get_s(q, "kind").as_str() {
-        "mcq" => LETTERS.get(get_i(q, "correct") as usize).is_some_and(|l| l.eq_ignore_ascii_case(given.trim())),
-        _ => {
-            let key: Option<f64> = get_s(q, "answer").parse().ok();
-            let got: Option<f64> = given.trim().replace(',', "").parse().ok();
-            match (key, got) {
-                (Some(k), Some(g)) => (k - g).abs() <= 1e-6_f64.max(k.abs() * 1e-9),
-                _ => false,
-            }
-        }
+/// mcq: the letter; numerical: the number, within a small tolerance.
+pub fn is_correct(kind: &str, key: &str, given: &str) -> bool {
+    if kind == "mcq" {
+        return key.trim().eq_ignore_ascii_case(given.trim());
     }
-}
-
-fn key_text(q: &Row) -> String {
-    if get_s(q, "kind") == "mcq" {
-        let i = get_i(q, "correct") as usize;
-        let letter = LETTERS.get(i).copied().unwrap_or("?");
-        let text = choices(q).get(i).cloned().unwrap_or_default();
-        if text.is_empty() || text == letter {
-            letter.to_string()
-        } else {
-            format!("{letter}. {}", escape_md(&text))
-        }
-    } else {
-        let a = get_s(q, "answer");
-        a.strip_suffix(".0").map(str::to_string).unwrap_or(a)
+    let k: Option<f64> = key.trim().parse().ok();
+    let g: Option<f64> = given.trim().replace(',', "").parse().ok();
+    match (k, g) {
+        (Some(k), Some(g)) => (k - g).abs() <= 1e-6_f64.max(k.abs() * 1e-9),
+        _ => false,
     }
-}
-
-fn png(b64: Option<String>, name: &str) -> Option<serenity::CreateAttachment> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64?).ok()?;
-    Some(serenity::CreateAttachment::bytes(bytes, name.to_string()))
 }
 
 // ---------- messages ----------
 
-/// The question embed, its figure and (when `buttons`) its answer buttons.
-pub fn question_parts(
-    q: &Row,
-    date_label: &str,
-    buttons: bool,
-) -> (serenity::CreateEmbed, Option<serenity::CreateAttachment>, Vec<serenity::CreateActionRow>) {
-    let subject = get_s(q, "subject");
-    let qid = get_s(q, "qid");
-    let mcq = get_s(q, "kind") == "mcq";
-    let mut desc = escape_md(&get_s(q, "stem"));
-    if mcq {
-        let ch = choices(q);
-        // option text equal to its letter means the options are in the figure
-        if ch.iter().enumerate().any(|(i, c)| c != LETTERS[i]) {
-            desc.push('\n');
-            for (i, c) in ch.iter().enumerate() {
-                desc.push_str(&format!("\n**{}.** {}", LETTERS[i], escape_md(c)));
-            }
-        }
-    }
-    let footer = if mcq {
-        "Pick A, B, C or D below. One try each. Answer and solution come with tomorrow's questions."
+/// The question message text: the day file's post and the bot's answer line.
+pub fn question_text(q: &Row, when: &str, time: &str) -> String {
+    let how = if get_s(q, "kind") == "mcq" {
+        "Answer with the buttons below"
     } else {
-        "Press Answer and type a number. One try each. Answer and solution come with tomorrow's questions."
+        "Press **Answer** below and type the number"
     };
-    let mut embed = serenity::CreateEmbed::new()
-        .title(format!("{}: daily question, {date_label}", subject_name(&subject)))
-        .description(desc)
-        .colour(subject_colour(&subject))
-        .footer(serenity::CreateEmbedFooter::new(footer));
-    let image = png(get_opt(q, "image"), "question.png");
-    if image.is_some() {
-        embed = embed.image("attachment://question.png");
-    }
-    let mut rows = Vec::new();
-    if buttons {
-        let btns: Vec<serenity::CreateButton> = if mcq {
-            LETTERS
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    serenity::CreateButton::new(format!("dq:{qid}:{i}")).label(*l).style(serenity::ButtonStyle::Secondary)
-                })
-                .collect()
-        } else {
-            vec![serenity::CreateButton::new(format!("dq:{qid}:n")).label("Answer").style(serenity::ButtonStyle::Primary)]
-        };
-        rows.push(serenity::CreateActionRow::Buttons(btns));
-    }
-    (embed, image, rows)
+    format!(
+        "{}\n\n{how}. One try; only you see your choice. Answer + solution in the thread {when} at {time}.",
+        get_s(q, "post")
+    )
 }
 
-/// The answer embed for the reveal (also used by `+quiz preview`).
-pub fn reveal_parts(q: &Row, counts: Option<(i64, i64)>) -> (serenity::CreateEmbed, Option<serenity::CreateAttachment>) {
-    let subject = get_s(q, "subject");
-    let mut desc = format!("**Answer: {}**\n\n{}", key_text(q), escape_md(&get_s(q, "solution")));
-    if let Some((right, total)) = counts {
-        desc.push_str(&format!("\n\n**{right} of {total}** got it right."));
+pub fn buttons(q: &Row) -> Vec<serenity::CreateActionRow> {
+    let qid = get_s(q, "qid");
+    let btns: Vec<serenity::CreateButton> = if get_s(q, "kind") == "mcq" {
+        LETTERS
+            .iter()
+            .enumerate()
+            .map(|(i, l)| serenity::CreateButton::new(format!("dq:{qid}:{i}")).label(*l).style(serenity::ButtonStyle::Secondary))
+            .collect()
+    } else {
+        vec![serenity::CreateButton::new(format!("dq:{qid}:n")).label("Answer").style(serenity::ButtonStyle::Primary)]
+    };
+    vec![serenity::CreateActionRow::Buttons(btns)]
+}
+
+/// The reveal text, with "N of M got it right" when the bot took answers.
+pub fn reveal_text(q: &Row, counts: Option<(i64, i64)>) -> String {
+    let mut text = get_s(q, "reveal");
+    if let Some((right, total)) = counts.filter(|c| c.1 > 0) {
+        text.push_str(&format!("\n\n**{right} of {total}** got it right."));
     }
-    let mut links = Vec::new();
-    if let (Some(l), Some(u)) = (get_opt(q, "khan_label"), get_opt(q, "khan_url")) {
-        links.push(format!("Practice: [{}]({u})", escape_md(&l)));
+    text
+}
+
+/// Discord's 2000-character limit: split at paragraph, then line, breaks.
+pub fn split_message(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for line in text.split_inclusive('\n') {
+        if cur.chars().count() + line.chars().count() > LIMIT && !cur.is_empty() {
+            out.push(cur.trim_end().to_string());
+            cur.clear();
+        }
+        if line.chars().count() > LIMIT {
+            let chars: Vec<char> = line.chars().collect();
+            for chunk in chars.chunks(LIMIT) {
+                out.push(chunk.iter().collect());
+            }
+            continue;
+        }
+        cur.push_str(line);
     }
-    if let (Some(l), Some(u)) = (get_opt(q, "video_label"), get_opt(q, "video_url")) {
-        links.push(format!("Video: [{}]({u})", escape_md(&l)));
+    if !cur.trim().is_empty() {
+        out.push(cur.trim_end().to_string());
     }
-    if !links.is_empty() {
-        desc.push_str("\n\n");
-        desc.push_str(&links.join("\n"));
-    }
-    let mut embed = serenity::CreateEmbed::new()
-        .title(format!("{}: answer", subject_name(&subject)))
-        .description(desc)
-        .colour(subject_colour(&subject));
-    let image = png(get_opt(q, "solution_image"), "solution.png");
-    if image.is_some() {
-        embed = embed.image("attachment://solution.png");
-    }
-    (embed, image)
+    out
 }
 
 // ---------- database ----------
 
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS quiz_bank (
-        qid            TEXT    PRIMARY KEY,
-        subject        TEXT    NOT NULL,
-        seq            INTEGER NOT NULL,
-        kind           TEXT    NOT NULL,
-        stem           TEXT    NOT NULL,
-        choices        TEXT    NOT NULL DEFAULT '[]',
-        correct        INTEGER,
-        answer         TEXT,
-        solution       TEXT    NOT NULL,
-        chapter        TEXT,
-        khan_label     TEXT,
-        khan_url       TEXT,
-        video_label    TEXT,
-        video_url      TEXT,
-        image          TEXT,
-        solution_image TEXT,
-        loaded_at      TEXT
+        qid       TEXT PRIMARY KEY,
+        date      TEXT NOT NULL,
+        subject   TEXT NOT NULL,
+        kind      TEXT NOT NULL,
+        key       TEXT NOT NULL,
+        post      TEXT NOT NULL,
+        reveal    TEXT NOT NULL,
+        loaded_at TEXT
     )",
-    "CREATE INDEX IF NOT EXISTS idx_quiz_bank_subject ON quiz_bank (subject, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_quiz_bank_date ON quiz_bank (date, subject)",
     "CREATE TABLE IF NOT EXISTS quiz_posts (
         qid        TEXT    PRIMARY KEY,
         channel_id TEXT    NOT NULL,
         message_id TEXT    NOT NULL,
         thread_id  TEXT,
         posted_at  TEXT    NOT NULL,
-        revealed   INTEGER NOT NULL DEFAULT 0
+        revealed   INTEGER NOT NULL DEFAULT 0,
+        ours       INTEGER NOT NULL DEFAULT 1
     )",
     "CREATE TABLE IF NOT EXISTS quiz_answers (
         qid      TEXT    NOT NULL,
@@ -348,48 +314,47 @@ fn now_str() -> String {
 }
 
 impl Db {
-    pub async fn quiz_upsert(&self, items: &[BankItem]) -> anyhow::Result<()> {
+    /// Add or update questions. Ones posted before the bot took over are recorded
+    /// as posted (and revealed, if they were), so the bot never posts them again.
+    pub async fn quiz_upsert(&self, items: &[BankItem], channel: u64) -> anyhow::Result<()> {
         let loaded = now_str();
-        for chunk in items.chunks(10) {
-            let stmts = chunk
-                .iter()
-                .map(|q| {
-                    let args: Vec<Value> = vec![
-                        q.id.as_str().into(),
-                        q.subject.as_str().into(),
-                        q.seq.into(),
-                        q.kind.as_str().into(),
-                        q.stem.as_str().into(),
-                        serde_json::to_string(&q.choices).unwrap_or_else(|_| "[]".into()).into(),
-                        q.correct.map_or(Value::Null, Value::Int),
-                        q.answer.map_or(Value::Null, |a| Value::Text(a.to_string())),
-                        q.solution.as_str().into(),
-                        q.chapter.as_str().into(),
-                        q.khan.as_ref().map_or(Value::Null, |l| l.label.as_str().into()),
-                        q.khan.as_ref().map_or(Value::Null, |l| l.url.as_str().into()),
-                        q.video.as_ref().map_or(Value::Null, |l| l.label.as_str().into()),
-                        q.video.as_ref().map_or(Value::Null, |l| l.url.as_str().into()),
-                        q.image.as_deref().map_or(Value::Null, Value::from),
-                        q.solution_image.as_deref().map_or(Value::Null, Value::from),
+        let mut stmts = Vec::new();
+        for q in items {
+            stmts.push(Db::stmt(
+                "INSERT INTO quiz_bank (qid, date, subject, kind, key, post, reveal, loaded_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (qid) DO UPDATE SET
+                     date = excluded.date, subject = excluded.subject, kind = excluded.kind, key = excluded.key,
+                     post = excluded.post, reveal = excluded.reveal, loaded_at = excluded.loaded_at",
+                &[
+                    q.qid.as_str().into(),
+                    q.date.as_str().into(),
+                    q.subject.as_str().into(),
+                    q.kind.as_str().into(),
+                    q.key.as_str().into(),
+                    q.post.as_str().into(),
+                    q.reveal.as_str().into(),
+                    loaded.as_str().into(),
+                ],
+            ));
+            if let Some((message, thread, revealed)) = q.posted {
+                stmts.push(Db::stmt(
+                    "INSERT INTO quiz_posts (qid, channel_id, message_id, thread_id, posted_at, revealed, ours)
+                     VALUES (?, ?, ?, ?, ?, ?, 0)
+                     ON CONFLICT (qid) DO UPDATE SET revealed = MAX(quiz_posts.revealed, excluded.revealed)",
+                    &[
+                        q.qid.as_str().into(),
+                        channel.to_string().into(),
+                        message.to_string().into(),
+                        thread.to_string().into(),
                         loaded.as_str().into(),
-                    ];
-                    Db::stmt(
-                        "INSERT INTO quiz_bank (qid, subject, seq, kind, stem, choices, correct, answer, solution,
-                             chapter, khan_label, khan_url, video_label, video_url, image, solution_image, loaded_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT (qid) DO UPDATE SET
-                             subject = excluded.subject, seq = excluded.seq, kind = excluded.kind,
-                             stem = excluded.stem, choices = excluded.choices, correct = excluded.correct,
-                             answer = excluded.answer, solution = excluded.solution, chapter = excluded.chapter,
-                             khan_label = excluded.khan_label, khan_url = excluded.khan_url,
-                             video_label = excluded.video_label, video_url = excluded.video_url,
-                             image = excluded.image, solution_image = excluded.solution_image,
-                             loaded_at = excluded.loaded_at",
-                        &args,
-                    )
-                })
-                .collect();
-            self.run_stmts(stmts).await?;
+                        i64::from(revealed).into(),
+                    ],
+                ));
+            }
+        }
+        for chunk in stmts.chunks(20) {
+            self.run_stmts(chunk.to_vec()).await?;
         }
         Ok(())
     }
@@ -398,37 +363,46 @@ impl Db {
         Ok(self.query("SELECT * FROM quiz_bank WHERE qid = ?", &[qid.into()]).await?.into_iter().next())
     }
 
-    /// The lowest-seq question of a subject that has not been posted.
-    pub async fn quiz_next(&self, subject: &str) -> anyhow::Result<Option<Row>> {
+    /// The questions of a date, in no particular order.
+    pub async fn quiz_day(&self, date: &str) -> anyhow::Result<Vec<Row>> {
+        self.query(
+            "SELECT b.*, p.message_id, p.revealed FROM quiz_bank b LEFT JOIN quiz_posts p ON p.qid = b.qid WHERE b.date = ?",
+            &[date.into()],
+        )
+        .await
+    }
+
+    /// Today's question of a subject, if it has not been posted.
+    pub async fn quiz_unposted(&self, date: &str, subject: &str) -> anyhow::Result<Option<Row>> {
         Ok(self
             .query(
-                "SELECT * FROM quiz_bank b WHERE subject = ?
-                 AND NOT EXISTS (SELECT 1 FROM quiz_posts p WHERE p.qid = b.qid)
-                 ORDER BY seq, qid LIMIT 1",
-                &[subject.into()],
+                "SELECT * FROM quiz_bank b WHERE date = ? AND subject = ?
+                 AND NOT EXISTS (SELECT 1 FROM quiz_posts p WHERE p.qid = b.qid)",
+                &[date.into(), subject.into()],
             )
             .await?
             .into_iter()
             .next())
     }
 
-    pub async fn quiz_queued(&self, subject: &str) -> anyhow::Result<i64> {
-        let rows = self
-            .query(
-                "SELECT COUNT(*) AS n FROM quiz_bank b WHERE subject = ?
-                 AND NOT EXISTS (SELECT 1 FROM quiz_posts p WHERE p.qid = b.qid)",
-                &[subject.into()],
-            )
-            .await?;
-        Ok(rows.first().map_or(0, |r| get_i(r, "n")))
+    /// Dates from `from` on that still have unposted questions.
+    pub async fn quiz_upcoming(&self, from: &str) -> anyhow::Result<Vec<Row>> {
+        self.query(
+            "SELECT date, COUNT(*) AS n FROM quiz_bank b WHERE date >= ?
+             AND NOT EXISTS (SELECT 1 FROM quiz_posts p WHERE p.qid = b.qid)
+             GROUP BY date ORDER BY date",
+            &[from.into()],
+        )
+        .await
     }
 
-    /// Posted, not yet revealed questions of a subject, with their bank rows.
-    pub async fn quiz_open(&self, subject: &str) -> anyhow::Result<Vec<Row>> {
+    /// Posted, not yet revealed questions of a subject from before `today`.
+    pub async fn quiz_open(&self, subject: &str, today: &str) -> anyhow::Result<Vec<Row>> {
         self.query(
-            "SELECT b.*, p.channel_id, p.message_id, p.thread_id, p.revealed FROM quiz_posts p
-             JOIN quiz_bank b ON b.qid = p.qid WHERE b.subject = ? AND p.revealed = 0 ORDER BY p.posted_at",
-            &[subject.into()],
+            "SELECT b.*, p.channel_id, p.message_id, p.thread_id, p.ours FROM quiz_posts p
+             JOIN quiz_bank b ON b.qid = p.qid
+             WHERE b.subject = ? AND b.date < ? AND p.revealed = 0 ORDER BY b.date",
+            &[subject.into(), today.into()],
         )
         .await
     }
@@ -517,7 +491,7 @@ impl Db {
 
 const LAST_DAY: &str = "quiz_last_day";
 
-/// Checks every 30 s; at `post_time` (IST) runs the day's cycle once.
+/// Checks every 30 s; at `post_time` (IST) on a posting day runs that day's cycle once.
 pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
     let qc = &config.quiz;
     if qc.channel_id == 0 {
@@ -528,11 +502,11 @@ pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
         tracing::error!("quiz: post_time '{}' is not HH:MM; daily quiz off", qc.post_time);
         return;
     };
-    tracing::info!("quiz: daily at {} IST in channel {}", qc.post_time, qc.channel_id);
+    tracing::info!("quiz: daily at {} IST in channel {}, day off {:?}", qc.post_time, qc.channel_id, skip_day(qc));
     loop {
         tokio::time::sleep(TICK).await;
         let now = ist_now();
-        if now.time() < at {
+        if now.time() < at || Some(now.weekday()) == skip_day(qc) {
             continue;
         }
         let today = now.date_naive().to_string();
@@ -554,88 +528,79 @@ pub async fn scheduler(http: Arc<serenity::Http>, db: Db, config: Arc<Config>) {
     }
 }
 
-/// Mark today as done, so the timer doesn't post again after a manual post.
+/// Mark today as done, so the timer doesn't run again after a manual post.
 pub async fn mark_today(db: &Db) -> anyhow::Result<()> {
     db.meta_set(LAST_DAY, &ist_now().date_naive().to_string()).await
 }
 
-/// For each subject in order (or just `only`): reveal its open question, then
-/// post its next one, `gap_secs` apart. Returns one line per subject.
+/// For each subject in order (or just `only`): reveal its open questions from
+/// earlier days in their threads, then post today's question, `gap_secs` apart.
+/// Returns one line per subject.
 pub async fn run_cycle(http: &serenity::Http, db: &Db, qc: &QuizConfig, only: Option<&str>) -> Vec<String> {
+    let now = ist_now();
+    let today = now.date_naive();
+    let when = next_post_label(today, skip_day(qc));
+    let date = today.to_string();
     let mut report = Vec::new();
-    let mut first = true;
-    let date_label = ist_now().format("%-d %b").to_string();
+    let mut posted_any = false;
     for subject in qc.subjects.iter().filter(|s| only.is_none_or(|o| o == s.as_str())) {
-        if !first {
-            tokio::time::sleep(Duration::from_secs(qc.gap_secs)).await;
-        }
         let mut line = format!("{subject}:");
-        match db.quiz_open(subject).await {
+        match db.quiz_open(subject, &date).await {
             Ok(open) => {
                 for q in open {
                     match reveal(http, db, &q).await {
-                        Ok(()) => line.push_str(&format!(" revealed {}", get_s(&q, "qid"))),
+                        Ok(()) => line.push_str(&format!(" revealed {}", get_s(&q, "date"))),
                         Err(e) => {
                             tracing::error!("quiz: reveal {} failed: {e:#}", get_s(&q, "qid"));
-                            line.push_str(&format!(" reveal of {} failed", get_s(&q, "qid")));
+                            line.push_str(&format!(" reveal of {} failed", get_s(&q, "date")));
                         }
                     }
                 }
             }
             Err(e) => tracing::error!("quiz: open questions for {subject}: {e:#}"),
         }
-        match db.quiz_next(subject).await {
-            Ok(Some(q)) => match post(http, db, qc, &q, &date_label, first).await {
-                Ok(()) => {
-                    line.push_str(&format!(" posted {}", get_s(&q, "qid")));
-                    first = false;
+        match db.quiz_unposted(&date, subject).await {
+            Ok(Some(q)) => {
+                if posted_any {
+                    tokio::time::sleep(Duration::from_secs(qc.gap_secs)).await;
                 }
-                Err(e) => {
-                    tracing::error!("quiz: post {} failed: {e:#}", get_s(&q, "qid"));
-                    line.push_str(&format!(" post of {} failed", get_s(&q, "qid")));
+                match post(http, db, qc, &q, &when).await {
+                    Ok(()) => {
+                        line.push_str(" posted today's");
+                        posted_any = true;
+                    }
+                    Err(e) => {
+                        tracing::error!("quiz: post {} failed: {e:#}", get_s(&q, "qid"));
+                        line.push_str(" post failed");
+                    }
                 }
-            },
-            Ok(None) => {
-                tracing::warn!("quiz: no {subject} question left in the bank");
-                line.push_str(" bank empty");
             }
-            Err(e) => tracing::error!("quiz: next {subject} question: {e:#}"),
+            Ok(None) => line.push_str(" nothing to post today"),
+            Err(e) => tracing::error!("quiz: today's {subject} question: {e:#}"),
         }
         report.push(line);
     }
     report
 }
 
-async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row, date_label: &str, ping: bool) -> anyhow::Result<()> {
+async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row, when: &str) -> anyhow::Result<()> {
     let channel = serenity::ChannelId::new(qc.channel_id);
     let qid = get_s(q, "qid");
-    let (embed, image, rows) = question_parts(q, date_label, true);
-    let mut msg = serenity::CreateMessage::new().embed(embed).components(rows);
-    if let Some(img) = image {
-        msg = msg.add_file(img);
-    }
-    if ping && qc.role_id != 0 {
-        msg = msg
-            .content(format!("<@&{}> today's questions are here.", qc.role_id))
-            .allowed_mentions(serenity::CreateAllowedMentions::new().roles(vec![serenity::RoleId::new(qc.role_id)]));
-    }
-    let sent = channel.send_message(http, msg).await?;
-    let name = format!("{} {date_label}: discuss here", subject_name(&get_s(q, "subject")));
+    let text = question_text(q, when, &qc.post_time);
+    let sent = channel
+        .send_message(http, serenity::CreateMessage::new().content(text).components(buttons(q)))
+        .await?;
+    let label = NaiveDate::parse_from_str(&get_s(q, "date"), "%Y-%m-%d").map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+    let name = format!("{} {label} discussion", subject_name(&get_s(q, "subject")));
     let thread = match channel
         .create_thread_from_message(
             http,
             sent.id,
-            serenity::CreateThread::new(name).auto_archive_duration(serenity::AutoArchiveDuration::ThreeDays),
+            serenity::CreateThread::new(name).auto_archive_duration(serenity::AutoArchiveDuration::OneDay),
         )
         .await
     {
-        Ok(t) => {
-            let _ = t
-                .id
-                .send_message(http, serenity::CreateMessage::new().content("Discuss here. Please keep the answer hidden until the reveal (use spoilers: ||like this||)."))
-                .await;
-            Some(t.id.get())
-        }
+        Ok(t) => Some(t.id.get()),
         Err(e) => {
             tracing::warn!("quiz: thread for {qid} failed: {e}");
             None
@@ -644,32 +609,42 @@ async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row, date_lab
     db.quiz_record_post(&qid, qc.channel_id, sent.id.get(), thread).await
 }
 
+/// Answer and solution inside the question's thread (or as a reply when it has none).
 async fn reveal(http: &serenity::Http, db: &Db, q: &Row) -> anyhow::Result<()> {
     let qid = get_s(q, "qid");
     let Some(counts) = db.quiz_close(&qid).await? else { return Ok(()) };
     let channel = serenity::ChannelId::new(get_s(q, "channel_id").parse()?);
     let message = serenity::MessageId::new(get_s(q, "message_id").parse()?);
-    let (embed, image) = reveal_parts(q, Some(counts));
-    let mut msg = serenity::CreateMessage::new().embed(embed).reference_message((channel, message));
-    if let Some(img) = image {
-        msg = msg.add_file(img);
+    let thread = get_s(q, "thread_id").parse::<u64>().ok().map(serenity::ChannelId::new);
+    for part in split_message(&reveal_text(q, Some(counts))) {
+        let in_thread = match thread {
+            Some(t) => t.send_message(http, serenity::CreateMessage::new().content(part.clone())).await.is_ok(),
+            None => false,
+        };
+        if !in_thread {
+            let reply = serenity::CreateMessage::new().content(part).reference_message((channel, message));
+            channel.send_message(http, reply).await?;
+        }
     }
-    channel.send_message(http, msg).await?;
-    // take the buttons off the question
-    if let Err(e) = channel.edit_message(http, message, serenity::EditMessage::new().components(vec![])).await {
-        tracing::warn!("quiz: could not remove buttons from {qid}: {e}");
+    // take the buttons off the bot's own question
+    if get_i(q, "ours") == 1 {
+        if let Err(e) = channel.edit_message(http, message, serenity::EditMessage::new().components(vec![])).await {
+            tracing::warn!("quiz: could not remove buttons from {qid}: {e}");
+        }
     }
     Ok(())
 }
 
 // ---------- answers ----------
 
+const CLOSED: &str = "This question is closed. The answer is in its thread.";
+
 pub async fn on_component(ctx: &serenity::Context, i: &serenity::ComponentInteraction, db: &Db) -> anyhow::Result<()> {
     let Some(rest) = i.data.custom_id.strip_prefix("dq:") else { return Ok(()) };
     let (qid, pick) = rest.rsplit_once(':').ok_or_else(|| anyhow!("bad custom id"))?;
     if pick == "n" {
-        if !open_or_say(ctx, i, db, qid).await? {
-            return Ok(());
+        if db.quiz_post_state(qid).await? != Some(0) {
+            return reply(ctx, i.id, &i.token, CLOSED).await;
         }
         let modal = serenity::CreateModal::new(format!("dqm:{qid}"), "Your answer").components(vec![
             serenity::CreateActionRow::InputText(
@@ -700,7 +675,7 @@ pub async fn on_modal(ctx: &serenity::Context, m: &serenity::ModalInteraction, d
         .unwrap_or_default();
     let value = value.trim().replace(',', "");
     let text = if value.parse::<f64>().is_err() {
-        format!("'{}' is not a number. Press Answer again and type only the number.", escape_md(&value))
+        "That is not a number. Press Answer again and type only the number.".to_string()
     } else {
         record(db, qid, &m.user, &value).await?
     };
@@ -711,23 +686,15 @@ pub async fn on_modal(ctx: &serenity::Context, m: &serenity::ModalInteraction, d
 async fn record(db: &Db, qid: &str, user: &serenity::User, answer: &str) -> anyhow::Result<String> {
     match db.quiz_post_state(qid).await? {
         Some(0) => {}
-        Some(_) => return Ok("This question is closed. The answer is posted under it.".into()),
+        Some(_) => return Ok(CLOSED.into()),
         None => bail!("answer for unknown question {qid}"),
     }
     let Some(q) = db.quiz_question(qid).await? else { bail!("question {qid} not in the bank") };
-    let correct = is_correct(&q, answer);
+    let correct = is_correct(&get_s(&q, "kind"), &get_s(&q, "key"), answer);
     Ok(match db.quiz_answer(qid, user.id.get(), &user.name, answer, correct).await? {
-        None => format!("Saved: you chose **{answer}**. Only you can see this. The answer comes with tomorrow's questions."),
+        None => format!("Saved: you chose **{answer}**. Only you can see this. The answer goes up in the thread at the next reveal."),
         Some(earlier) => format!("You already answered this one: **{earlier}**. One try each."),
     })
-}
-
-async fn open_or_say(ctx: &serenity::Context, i: &serenity::ComponentInteraction, db: &Db, qid: &str) -> anyhow::Result<bool> {
-    if db.quiz_post_state(qid).await? == Some(0) {
-        return Ok(true);
-    }
-    reply(ctx, i.id, &i.token, "This question is closed. The answer is posted under it.").await?;
-    Ok(false)
 }
 
 async fn reply(ctx: &serenity::Context, id: serenity::InteractionId, token: &str, text: &str) -> anyhow::Result<()> {
@@ -741,72 +708,70 @@ async fn reply(ctx: &serenity::Context, id: serenity::InteractionId, token: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn item(kind: &str) -> BankItem {
-        BankItem {
-            id: "DQ-PHY-001".into(),
-            subject: "physics".into(),
-            seq: 1,
-            kind: kind.into(),
-            stem: "A ball is thrown up at 20 m/s. Find the time to the top (g = 10 m/s²).".into(),
-            choices: vec!["1 s".into(), "2 s".into(), "3 s".into(), "4 s".into()],
-            correct: Some(1),
-            answer: Some(2.0),
-            solution: "v = u − gt gives t = 20/10 = 2 s.".into(),
-            chapter: "Kinematics".into(),
-            khan: Some(Link { label: "Class 11 Physics: Motion".into(), url: "https://www.khanacademy.org/x".into() }),
-            video: None,
-            image: None,
-            solution_image: None,
-        }
-    }
 
     fn subjects() -> Vec<String> {
         QuizConfig::default().subjects
     }
 
-    #[test]
-    fn validates_items() {
-        assert!(validate(&[item("mcq")], &subjects()).is_empty());
-        let mut bad = item("mcq");
-        bad.choices.pop();
-        bad.correct = Some(4);
-        bad.subject = "history".into();
-        assert_eq!(validate(&[bad], &subjects()).len(), 3);
-        let mut img = item("numeric");
-        img.image = Some("bm90IGEgcG5n".into());
-        assert_eq!(validate(&[img], &subjects()).len(), 1);
-        assert_eq!(validate(&[item("mcq"), item("mcq")], &subjects()).len(), 1);
+    fn day(json: &str) -> DayFile {
+        serde_json::from_str(json).unwrap()
     }
 
-    fn row(kind: &str, correct: i64, answer: &str) -> Row {
-        let mut r = Row::new();
-        r.insert("kind".into(), Value::Text(kind.into()));
-        r.insert("correct".into(), Value::Int(correct));
-        r.insert("answer".into(), Value::Text(answer.into()));
-        r.insert("choices".into(), Value::Text(json!(["1 s", "2 s", "3 s", "4 s"]).to_string()));
-        r
+    const DAY: &str = r#"{"date": "12 Dec", "channel": "1", "gap_seconds": 120, "questions": [
+        {"subject": "Physics", "type": "numerical", "key": "20", "post": "**Daily Question: Physics**\n\nFind x.\n\nReply in the thread with your answer in spoiler tags.", "reveal": "**Physics answer: 20**", "message_id": "111", "reveal_id": "112"},
+        {"subject": "Maths", "type": "mcq", "key": "c", "post": "**Daily Question: Maths**\n\nPick one.\n\nA) 1\nB) 2\nC) 3\nD) 4\n\nVote in the poll. Answer + solution tomorrow.", "reveal": "**Maths answer: C**", "message_id": "121"},
+        {"subject": "Biology", "type": "mcq", "key": "A", "post": "Q", "reveal": "R"}
+    ]}"#;
+
+    #[test]
+    fn reads_day_files() {
+        let items = day_items("days/2026-12-12.json", &day(DAY), &subjects()).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].qid, "2026-12-12-physics");
+        assert_eq!(items[0].kind, "numerical");
+        assert_eq!(items[0].post, "**Daily Question: Physics**\n\nFind x.");
+        assert_eq!(items[0].posted, Some((111, 111, true)));
+        assert_eq!(items[1].key, "C");
+        assert!(items[1].post.ends_with("D) 4"));
+        assert_eq!(items[1].posted, Some((121, 121, false)));
+        assert_eq!(items[2].posted, None);
+    }
+
+    #[test]
+    fn rejects_bad_day_files() {
+        assert!(day_items("12 Dec.json", &day(DAY), &subjects()).is_err());
+        let bad = DAY.replace(r#""key": "c""#, r#""key": "E""#).replace(r#""subject": "Biology""#, r#""subject": "History""#);
+        assert_eq!(day_items("2026-12-12.json", &day(&bad), &subjects()).unwrap_err().len(), 2);
     }
 
     #[test]
     fn checks_answers() {
-        let mcq = row("mcq", 1, "");
-        assert!(is_correct(&mcq, "B"));
-        assert!(is_correct(&mcq, "b"));
-        assert!(!is_correct(&mcq, "C"));
-        let num = row("numeric", 0, "12");
-        assert!(is_correct(&num, "12"));
-        assert!(is_correct(&num, " 12.0 "));
-        assert!(!is_correct(&num, "13"));
-        assert!(!is_correct(&num, "twelve"));
-        assert_eq!(key_text(&mcq), "B. 2 s");
-        assert_eq!(key_text(&row("numeric", 0, "12")), "12");
+        assert!(is_correct("mcq", "B", "b"));
+        assert!(!is_correct("mcq", "B", "C"));
+        assert!(is_correct("numerical", "12", " 12.0 "));
+        assert!(is_correct("numerical", "2.5", "2.5"));
+        assert!(!is_correct("numerical", "12", "13"));
+        assert!(!is_correct("numerical", "12", "twelve"));
     }
 
     #[test]
-    fn escapes_markdown() {
-        assert_eq!(escape_md("a*b_c"), "a\\*b\\_c");
+    fn labels_next_post() {
+        let sat = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        assert_eq!(next_post_label(sat, Some(Weekday::Sun)), "on Monday");
+        let mon = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        assert_eq!(next_post_label(mon, Some(Weekday::Sun)), "tomorrow");
+        assert_eq!(next_post_label(sat, None), "tomorrow");
+        let qc = QuizConfig::default();
+        assert_eq!(skip_day(&qc), Some(Weekday::Sun));
+    }
+
+    #[test]
+    fn splits_long_messages() {
+        let long = "line\n".repeat(700);
+        let parts = split_message(&long);
+        assert!(parts.len() >= 2);
+        assert!(parts.iter().all(|p| p.chars().count() <= LIMIT));
+        assert_eq!(split_message("short"), vec!["short".to_string()]);
     }
 
     #[test]

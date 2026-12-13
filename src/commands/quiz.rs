@@ -1,16 +1,15 @@
 //! `+quiz`: staff commands for the daily quiz (see src/quiz.rs).
 
 use poise::serenity_prelude as serenity;
-use poise::CreateReply;
 
 use super::stats::is_mocks_staff;
-use crate::quiz::{self, BankItem};
+use crate::quiz::{self, BankItem, DayFile};
 use crate::{Context, Error};
 
-const USAGE: &str = "usage: `+quiz status`, `+quiz load` (attach the bank .json), \
-`+quiz preview <id>` (sent by DM), `+quiz post [subject]` (post now)";
+const USAGE: &str = "usage: `+quiz status`, `+quiz load` (attach day files like 2026-12-15.json), \
+`+quiz preview <YYYY-MM-DD>` (sent by DM), `+quiz post [subject]` (post now)";
 
-/// daily quiz (staff): `+quiz status`, `+quiz load`, `+quiz preview <id>`, `+quiz post`
+/// daily quiz (staff): `+quiz status`, `+quiz load`, `+quiz preview <date>`, `+quiz post`
 #[poise::command(prefix_command)]
 pub async fn quiz(ctx: Context<'_>, #[rest] args: Option<String>) -> Result<(), Error> {
     if !is_mocks_staff(ctx).await {
@@ -34,22 +33,39 @@ pub async fn quiz(ctx: Context<'_>, #[rest] args: Option<String>) -> Result<(), 
 async fn status(ctx: Context<'_>) -> Result<(), Error> {
     let data = ctx.data();
     let qc = &data.config.quiz;
+    let now = quiz::ist_now();
+    let today = now.date_naive().to_string();
     let mut lines = vec![if qc.channel_id == 0 {
         "Daily quiz is **off**: set `[quiz] channel_id` in config.toml.".to_string()
     } else {
-        format!("Posts daily at **{} IST** in <#{}>, {} s apart.", qc.post_time, qc.channel_id, qc.gap_secs)
+        format!(
+            "Posts at **{} IST** in <#{}>, {} s apart; day off: {}.",
+            qc.post_time,
+            qc.channel_id,
+            qc.gap_secs,
+            quiz::skip_day(qc).map_or("none".to_string(), |d| d.to_string())
+        )
     }];
     let last = data.db.meta_get("quiz_last_day").await.ok().flatten().unwrap_or_else(|| "never".into());
-    lines.push(format!("Last daily run: {last}."));
+    lines.push(format!("Last daily run: {last}. Today: {today}."));
+    match data.db.quiz_upcoming(&today).await {
+        Ok(days) if !days.is_empty() => {
+            let list: Vec<String> = days
+                .iter()
+                .map(|r| {
+                    let date = r.get("date").map(|v| v.as_str().to_string()).unwrap_or_default();
+                    let n = r.get("n").map_or(0, |v| v.as_i64());
+                    format!("{date} ({n})")
+                })
+                .collect();
+            lines.push(format!("Queued: {}", list.join(", ")));
+        }
+        Ok(_) => lines.push("Queued: **nothing**. Load the next day files.".into()),
+        Err(e) => lines.push(format!("Queued: couldn't read ({e}).")),
+    }
     for s in &qc.subjects {
-        let queued = data.db.quiz_queued(s).await.unwrap_or(-1);
-        let open = data.db.quiz_open(s).await.map(|v| v.len()).unwrap_or(0);
-        let next = match data.db.quiz_next(s).await {
-            Ok(Some(r)) => r.get("qid").map(|v| v.as_str().to_string()).unwrap_or_default(),
-            _ => "none".into(),
-        };
-        let warn = if queued < 3 { " (running low)" } else { "" };
-        lines.push(format!("{s}: {queued} queued{warn}, {open} open, next {next}"));
+        let open = data.db.quiz_open(s, "9999-12-31").await.map(|v| v.len()).unwrap_or(0);
+        lines.push(format!("{s}: {open} waiting for the reveal"));
     }
     ctx.say(lines.join("\n")).await?;
     Ok(())
@@ -59,65 +75,85 @@ async fn load(ctx: Context<'_>) -> Result<(), Error> {
     let poise::Context::Prefix(p) = ctx else { return Ok(()) };
     let files: Vec<&serenity::Attachment> = p.msg.attachments.iter().filter(|a| a.filename.ends_with(".json")).collect();
     if files.is_empty() {
-        ctx.say("attach the question bank as a .json file to the `+quiz load` message.").await?;
+        ctx.say("attach the day files (like 2026-12-15.json) to the `+quiz load` message.").await?;
         return Ok(());
     }
+    let subjects = &ctx.data().config.quiz.subjects;
     let mut items: Vec<BankItem> = Vec::new();
+    let mut errs: Vec<String> = Vec::new();
+    let mut dates: Vec<String> = Vec::new();
     for f in files {
         let bytes = f.download().await?;
-        match serde_json::from_slice::<Vec<BankItem>>(&bytes) {
-            Ok(mut v) => items.append(&mut v),
+        let file: DayFile = match serde_json::from_slice(&bytes) {
+            Ok(d) => d,
             Err(e) => {
-                ctx.say(format!("{}: not a question bank ({e}).", f.filename)).await?;
-                return Ok(());
+                errs.push(format!("{}: not a day file ({e})", f.filename));
+                continue;
             }
+        };
+        match quiz::day_items(&f.filename, &file, subjects) {
+            Ok(mut v) => {
+                if let Some(q) = v.first() {
+                    dates.push(q.date.clone());
+                }
+                items.append(&mut v);
+            }
+            Err(mut e) => errs.append(&mut e),
         }
     }
-    let errs = quiz::validate(&items, &ctx.data().config.quiz.subjects);
     if !errs.is_empty() {
         let shown: Vec<_> = errs.iter().take(15).cloned().collect();
         ctx.say(format!("Nothing loaded. {} problem(s):\n{}", errs.len(), shown.join("\n"))).await?;
         return Ok(());
     }
-    ctx.data().db.quiz_upsert(&items).await?;
-    let mut by: std::collections::BTreeMap<&str, usize> = Default::default();
-    for q in &items {
-        *by.entry(q.subject.as_str()).or_default() += 1;
-    }
-    let counts: Vec<String> = by.iter().map(|(s, n)| format!("{s} {n}")).collect();
-    // the file holds the keys: take it out of the channel
+    ctx.data().db.quiz_upsert(&items, ctx.data().config.quiz.channel_id).await?;
+    let already = items.iter().filter(|q| q.posted.is_some()).count();
+    // the files hold the keys: take them out of the channel
     if let Err(e) = p.msg.delete(ctx.http()).await {
         tracing::warn!("quiz: could not delete the load message: {e}");
     }
+    dates.sort();
     ctx.say(format!(
-        "Loaded {} questions ({}). Your message with the file was deleted so the keys stay hidden. `+quiz status` shows the queue.",
+        "Loaded {} questions for {} ({} already posted by the PC runner, recorded so they are not posted again). \
+         Your message was deleted so the keys stay hidden. `+quiz status` shows the queue.",
         items.len(),
-        counts.join(", ")
+        dates.join(", "),
+        already
     ))
     .await?;
     Ok(())
 }
 
-async fn preview(ctx: Context<'_>, qid: Option<&str>) -> Result<(), Error> {
-    let Some(qid) = qid else {
-        ctx.say("usage: `+quiz preview <id>`").await?;
+async fn preview(ctx: Context<'_>, date: Option<&str>) -> Result<(), Error> {
+    let Some(date) = date else {
+        ctx.say("usage: `+quiz preview <YYYY-MM-DD>`").await?;
         return Ok(());
     };
-    let Some(q) = ctx.data().db.quiz_question(qid).await? else {
-        ctx.say(format!("no question {qid} in the bank.")).await?;
+    let rows = ctx.data().db.quiz_day(date).await?;
+    if rows.is_empty() {
+        ctx.say(format!("no questions for {date} in the bank.")).await?;
         return Ok(());
-    };
-    let date = quiz::ist_now().format("%-d %b").to_string();
-    let (qe, qimg, _) = quiz::question_parts(&q, &date, false);
-    let (ae, aimg) = quiz::reveal_parts(&q, None);
-    let mut msg = serenity::CreateMessage::new().embed(qe).embed(ae);
-    for img in [qimg, aimg].into_iter().flatten() {
-        msg = msg.add_file(img);
     }
-    match ctx.author().direct_message(ctx.http(), msg).await {
-        Ok(_) => ctx.say("sent to your DMs.").await?,
-        Err(_) => ctx.say("couldn't DM you: allow DMs from server members.").await?,
-    };
+    let qc = &ctx.data().config.quiz;
+    let when = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map(|d| quiz::next_post_label(d, quiz::skip_day(qc)))
+        .unwrap_or_else(|_| "tomorrow".into());
+    let mut sent_ok = true;
+    for s in &qc.subjects {
+        let Some(q) = rows.iter().find(|r| r.get("subject").map(|v| v.as_str()) == Some(s.as_str())) else { continue };
+        let text = format!(
+            "{}\n\n**Key: {}**\n\n{}",
+            quiz::question_text(q, &when, &qc.post_time),
+            q.get("key").map(|v| v.as_str()).unwrap_or(""),
+            quiz::reveal_text(q, None)
+        );
+        for part in quiz::split_message(&text) {
+            if ctx.author().direct_message(ctx.http(), serenity::CreateMessage::new().content(part)).await.is_err() {
+                sent_ok = false;
+            }
+        }
+    }
+    ctx.say(if sent_ok { "sent to your DMs." } else { "couldn't DM you: allow DMs from server members." }).await?;
     Ok(())
 }
 
@@ -135,10 +171,10 @@ async fn post_now(ctx: Context<'_>, only: Option<String>) -> Result<(), Error> {
     } else if let Err(e) = quiz::mark_today(&data.db).await {
         tracing::warn!("quiz: could not mark today: {e:#}");
     }
-    ctx.send(CreateReply::default().content(match &only {
-        Some(s) => format!("posting {s} now (reveal of the open one first)."),
-        None => "posting today's questions now; the 7 pm run is skipped for today.".into(),
-    }))
+    ctx.say(match &only {
+        Some(s) => format!("revealing open {s} questions and posting today's {s} question now."),
+        None => "revealing open questions and posting today's now; the timed run is skipped for today.".into(),
+    })
     .await?;
     let report = quiz::run_cycle(ctx.http(), &data.db, &data.config.quiz, only.as_deref()).await;
     ctx.say(format!("done: {}", report.join("; "))).await?;

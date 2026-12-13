@@ -54,36 +54,38 @@ Mock-test leaderboard (+lb mocks)
    Local testing: put FIRESTORE_SA_JSON in .env (gitignored) as one line.
 
 Daily quiz (+quiz)
-  Every day at [quiz] post_time (IST) the bot posts one question per subject
-  (physics, chemistry, maths, biology) in [quiz] channel_id, gap_secs apart.
-  Each post has answer buttons (A-D, or "Answer" for a number) and its own
-  thread. Students get one try; the reply is visible only to them.
-  The next day, before the new question, the bot replies to yesterday's one
-  with the answer, the solution, how many got it right and the practice and
-  video links, removes its buttons, and credits everyone who answered:
-  questions_attempted +1, questions_solved +1 when right, so +lb quiz and
-  +stats count it. Nothing is credited before the reveal.
+  On every posting day at [quiz] post_time (IST) the bot posts one question per
+  subject (physics, chemistry, maths, biology) in [quiz] channel_id, gap_secs
+  apart, each as its own message with its own thread. No questions and no
+  reveal on [quiz] skip_weekday (default Sun): Saturday's answers come on Monday.
+  MCQs get A-D buttons, numericals an Answer box. One try each; the reply
+  ("Saved: you chose B") is visible only to that student.
+  At the next posting time, before the new question, the bot puts the answer
+  and solution inside each open question's thread (with how many got it right),
+  removes the buttons, and credits everyone who answered: questions_attempted
+  +1, questions_solved +1 when right, so +lb quiz and +stats count it. Nothing
+  is credited before the reveal.
   Questions and keys live only in Turso (quiz_bank), never in this repo.
 
   Staff (same staff as +lb mocks):
-    +quiz load           attach the bank .json; checks every item, loads it,
-                         then deletes the message so the keys stay hidden
-    +quiz status         queue per subject, open questions, last run
-    +quiz preview <id>   the question and its answer by DM
-    +quiz post [subject] post now (all subjects, or one); without a subject
-                         the 7 pm run is skipped that day
+    +quiz load               attach day files (YYYY-MM-DD.json, up to 10 per
+                             message); checks them, loads them, deletes the
+                             message so the keys stay hidden
+    +quiz status             what is queued, what waits for its reveal
+    +quiz preview <date>     that day's questions, keys and reveals by DM
+    +quiz post [subject]     reveal and post now; without a subject the timed
+                             run is skipped that day
 
-  Bank file: a JSON array of
-    {"id": "DQ-PHY-001", "subject": "physics", "seq": 1, "type": "mcq",
-     "stem": "...", "choices": ["...", "...", "...", "..."], "correct": 2,
-     "answer": null, "solution": "...", "chapter": "...",
-     "khan": {"label": "...", "url": "https://..."},
-     "video": {"label": "...", "url": "https://..."} or null,
-     "image": "<base64 PNG>" or null, "solution_image": "<base64 PNG>" or null}
-  "type": "numeric" uses "answer" (a number) instead of choices/correct.
-  Text is plain (Discord shows no LaTeX): x², √, subscripts as digits.
-  The lowest unposted seq of each subject goes out next. Loading an id again
-  updates it.
+  Day file (the date comes from the file name):
+    {"questions": [{"subject": "Physics", "type": "mcq" | "numerical",
+      "key": "B" | "42", "post": "<question, Discord markdown>",
+      "reveal": "<answer + solution, Discord markdown>",
+      "message_id": "<only if already posted>", "reveal_id": "<if revealed>"}]}
+  A trailing "Vote in the poll..." or "Reply in the thread..." paragraph is
+  dropped; the bot adds its own answer line. Questions with a message_id are
+  recorded as posted (revealed if reveal_id is set), so the bot reveals them in
+  their threads but never posts them again. The bot posts only the date it is;
+  a past date that was never posted is skipped. Loading a date again updates it.
 
 Credits
   Krishna (github.com/KrishnaSSH)    created the bot; Turso database, honeypot,

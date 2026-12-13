@@ -56,11 +56,12 @@ Mock-test leaderboard (+lb mocks)
 Daily quiz (+quiz)
   On every posting day at [quiz] post_time (IST) the bot posts one question per
   subject (physics, chemistry, maths, biology) in [quiz] channel_id, gap_secs
-  apart, each as its own message with its own thread. No questions and no
-  reveal on [quiz] skip_weekday (default Sun): Saturday's answers come on Monday.
+  apart, each as its own message with its own thread. On [quiz]
+  reveal_only_weekday (default Sun) it posts Saturday's answers but no new
+  questions; Monday has new questions and nothing to reveal.
   MCQs get A-D buttons, numericals an Answer box. One try each; the reply
   ("Saved: you chose B") is visible only to that student.
-  At the next posting time, before the new question, the bot puts the answer
+  Every evening, before the new question, the bot puts the answer
   and solution inside each open question's thread (with how many got it right),
   removes the buttons, and credits everyone who answered: questions_attempted
   +1, questions_solved +1 when right, so +lb quiz and +stats count it. Nothing

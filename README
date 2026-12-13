@@ -28,8 +28,9 @@ Mock-test leaderboard (+lb mocks)
   and ones whose time is up; attempts still in progress are left out, and so
   are late attempts (late: true, taken after the test closed). The CSV lists
   late attempts after all on-time rows, ranked "late", with a late column.
-  Access is set in config.toml [mocks]: "staff" (default; staff_user_ids and
-  staff_roles, currently the iTeachChem account and role) or "everyone".
+  Access is set in config.toml [mocks]: "staff" (staff_user_ids and
+  staff_roles, currently the iTeachChem account and role) or "everyone"
+  (now). The CSV is staff-only either way.
   In staff mode the card is posted only in mocks.channel_ids and goes to the
   staff member by DM anywhere else.
 
@@ -67,6 +68,11 @@ Daily quiz (+quiz)
   +1, questions_solved +1 when right, so +lb quiz and +stats count it. Nothing
   is credited before the reveal.
   Questions and keys live only in Turso (quiz_bank), never in this repo.
+
+  Loading questions: upload the day files to the private #quiz-bank channel
+  ([quiz] bank_channel_id) from an account in bank_author_ids. The bot loads
+  them at start, every 5 minutes and before each run, then posts there what it
+  loaded and the queue (the same text as +quiz status). No command needed.
 
   Staff (same staff as +lb mocks):
     +quiz load               attach day files (YYYY-MM-DD.json, up to 10 per

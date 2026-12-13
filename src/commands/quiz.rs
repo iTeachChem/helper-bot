@@ -32,42 +32,10 @@ pub async fn quiz(ctx: Context<'_>, #[rest] args: Option<String>) -> Result<(), 
 
 async fn status(ctx: Context<'_>) -> Result<(), Error> {
     let data = ctx.data();
-    let qc = &data.config.quiz;
-    let now = quiz::ist_now();
-    let today = now.date_naive().to_string();
-    let mut lines = vec![if qc.channel_id == 0 {
-        "Daily quiz is **off**: set `[quiz] channel_id` in config.toml.".to_string()
-    } else {
-        format!(
-            "Posts at **{} IST** in <#{}>, {} s apart; reveals only, no new questions on: {}.",
-            qc.post_time,
-            qc.channel_id,
-            qc.gap_secs,
-            quiz::reveal_only_day(qc).map_or("none".to_string(), |d| d.to_string())
-        )
-    }];
-    let last = data.db.meta_get("quiz_last_day").await.ok().flatten().unwrap_or_else(|| "never".into());
-    lines.push(format!("Last daily run: {last}. Today: {today}."));
-    match data.db.quiz_upcoming(&today).await {
-        Ok(days) if !days.is_empty() => {
-            let list: Vec<String> = days
-                .iter()
-                .map(|r| {
-                    let date = r.get("date").map(|v| v.as_str().to_string()).unwrap_or_default();
-                    let n = r.get("n").map_or(0, |v| v.as_i64());
-                    format!("{date} ({n})")
-                })
-                .collect();
-            lines.push(format!("Queued: {}", list.join(", ")));
-        }
-        Ok(_) => lines.push("Queued: **nothing**. Load the next day files.".into()),
-        Err(e) => lines.push(format!("Queued: couldn't read ({e}).")),
+    if let Err(e) = quiz::sync_bank(ctx.http(), &data.db, &data.config.quiz).await {
+        tracing::warn!("quiz: bank sync failed: {e:#}");
     }
-    for s in &qc.subjects {
-        let open = data.db.quiz_open(s, "9999-12-31").await.map(|v| v.len()).unwrap_or(0);
-        lines.push(format!("{s}: {open} waiting for the reveal"));
-    }
-    ctx.say(lines.join("\n")).await?;
+    ctx.say(quiz::status_text(&data.db, &data.config.quiz).await).await?;
     Ok(())
 }
 

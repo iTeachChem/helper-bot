@@ -288,7 +288,8 @@ pub const SCHEMA: &[&str] = &[
         thread_id  TEXT,
         posted_at  TEXT    NOT NULL,
         revealed   INTEGER NOT NULL DEFAULT 0,
-        ours       INTEGER NOT NULL DEFAULT 1
+        ours       INTEGER NOT NULL DEFAULT 1,
+        votes_done INTEGER NOT NULL DEFAULT 0
     )",
     "CREATE TABLE IF NOT EXISTS quiz_answers (
         qid      TEXT    NOT NULL,
@@ -446,6 +447,17 @@ impl Db {
         if closed.is_empty() {
             return Ok(None);
         }
+        self.quiz_credit(qid).await?;
+        let rows = self
+            .query("SELECT COUNT(*) AS n, COALESCE(SUM(correct), 0) AS c FROM quiz_answers WHERE qid = ?", &[qid.into()])
+            .await?;
+        let r = rows.first();
+        Ok(Some((r.map_or(0, |r| get_i(r, "c")), r.map_or(0, |r| get_i(r, "n")))))
+    }
+
+    /// Credit every stored answer of a question to user_stats. Callers make sure
+    /// this runs once per question.
+    pub async fn quiz_credit(&self, qid: &str) -> anyhow::Result<()> {
         self.query(
             "INSERT INTO user_stats (user_id, username, questions_attempted, questions_solved, points)
              SELECT user_id, username, 1, correct, correct FROM quiz_answers WHERE qid = ?
@@ -457,11 +469,7 @@ impl Db {
             &[qid.into()],
         )
         .await?;
-        let rows = self
-            .query("SELECT COUNT(*) AS n, COALESCE(SUM(correct), 0) AS c FROM quiz_answers WHERE qid = ?", &[qid.into()])
-            .await?;
-        let r = rows.first();
-        Ok(Some((r.map_or(0, |r| get_i(r, "c")), r.map_or(0, |r| get_i(r, "n")))))
+        Ok(())
     }
 
     pub async fn meta_get(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -477,6 +485,86 @@ impl Db {
         .await?;
         Ok(())
     }
+}
+
+// ---------- poll votes from the PC runner's posts ----------
+
+/// Everyone who voted in a Discord poll on `message`, as (user id, name, letter).
+async fn poll_voters(channel: u64, message: u64) -> anyhow::Result<Vec<(u64, String, &'static str)>> {
+    let token = std::env::var("BOT_TOKEN")?;
+    let client = reqwest::Client::new();
+    let mut out = Vec::new();
+    for (i, letter) in LETTERS.iter().enumerate() {
+        let mut after = 0u64;
+        loop {
+            let url = format!(
+                "https://discord.com/api/v10/channels/{channel}/polls/{message}/answers/{}?limit=100&after={after}",
+                i + 1
+            );
+            let resp = client.get(&url).header("Authorization", format!("Bot {token}")).send().await?;
+            if resp.status().as_u16() == 404 {
+                return Ok(out); // not a poll (or gone)
+            }
+            let resp = resp.error_for_status()?;
+            let body: serde_json::Value = resp.json().await?;
+            let users = body["users"].as_array().cloned().unwrap_or_default();
+            for u in &users {
+                if u["bot"].as_bool() == Some(true) {
+                    continue;
+                }
+                if let Some(id) = u["id"].as_str().and_then(|s| s.parse().ok()) {
+                    out.push((id, u["username"].as_str().unwrap_or("").to_string(), *letter));
+                }
+            }
+            match users.last().and_then(|u| u["id"].as_str()).and_then(|s| s.parse().ok()) {
+                Some(last) if users.len() == 100 => after = last,
+                _ => break,
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Store a PC-posted mcq's poll votes as answers (once). Returns how many were new.
+async fn import_votes(db: &Db, q: &Row) -> anyhow::Result<usize> {
+    if get_s(q, "kind") != "mcq" {
+        return Ok(0);
+    }
+    let qid = get_s(q, "qid");
+    let voters = poll_voters(get_s(q, "channel_id").parse()?, get_s(q, "message_id").parse()?).await?;
+    let mut new = 0;
+    for (id, name, letter) in voters {
+        let correct = is_correct("mcq", &get_s(q, "key"), letter);
+        if db.quiz_answer(&qid, id, &name, letter, correct).await?.is_none() {
+            new += 1;
+        }
+    }
+    Ok(new)
+}
+
+/// PC posts revealed before the bot took over: import their poll votes and credit
+/// them once. Posts still open get their votes at their reveal instead.
+pub async fn import_old_polls(db: &Db) -> anyhow::Result<Vec<String>> {
+    let rows = db
+        .query(
+            "SELECT b.*, p.channel_id, p.message_id FROM quiz_posts p JOIN quiz_bank b ON b.qid = p.qid
+             WHERE p.ours = 0 AND p.revealed = 1 AND p.votes_done = 0 ORDER BY b.date",
+            &[],
+        )
+        .await?;
+    let mut report = Vec::new();
+    for q in rows {
+        let qid = get_s(&q, "qid");
+        let n = import_votes(db, &q).await?;
+        let claimed = db
+            .query("UPDATE quiz_posts SET votes_done = 1 WHERE qid = ? AND votes_done = 0 RETURNING qid", &[qid.as_str().into()])
+            .await?;
+        if !claimed.is_empty() {
+            db.quiz_credit(&qid).await?;
+            report.push(format!("{qid} {n}"));
+        }
+    }
+    Ok(report)
 }
 
 // ---------- bank channel and status ----------
@@ -529,6 +617,11 @@ pub async fn sync_bank(http: &serenity::Http, db: &Db, qc: &QuizConfig) -> anyho
         return Ok(None);
     }
     let mut text = String::new();
+    match import_old_polls(db).await {
+        Ok(r) if !r.is_empty() => text.push_str(&format!("Poll votes credited (question, new answers): {}.\n", r.join(", "))),
+        Ok(_) => {}
+        Err(e) => text.push_str(&format!("Poll votes not imported: {e}\n")),
+    }
     if !loaded.is_empty() {
         text.push_str(&format!("Loaded: {}.\n", loaded.join(", ")));
     }
@@ -723,6 +816,14 @@ async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row) -> anyho
 /// Answer and solution inside the question's thread (or as a reply when it has none).
 async fn reveal(http: &serenity::Http, db: &Db, q: &Row) -> anyhow::Result<()> {
     let qid = get_s(q, "qid");
+    if get_i(q, "ours") == 0 {
+        match import_votes(db, q).await {
+            Ok(_) => {
+                db.query("UPDATE quiz_posts SET votes_done = 1 WHERE qid = ?", &[qid.as_str().into()]).await?;
+            }
+            Err(e) => tracing::warn!("quiz: poll votes for {qid}: {e:#}"),
+        }
+    }
     let Some(counts) = db.quiz_close(&qid).await? else { return Ok(()) };
     let channel = serenity::ChannelId::new(get_s(q, "channel_id").parse()?);
     let message = serenity::MessageId::new(get_s(q, "message_id").parse()?);

@@ -201,7 +201,7 @@ pub async fn lb(ctx: Context<'_>, #[rest] board: Option<String>) -> Result<(), E
 }
 
 /// Staff for `+lb mocks`: the listed users, or anyone with one of the listed roles.
-async fn is_mocks_staff(ctx: Context<'_>) -> bool {
+pub(super) async fn is_mocks_staff(ctx: Context<'_>) -> bool {
     let cfg = &ctx.data().config;
     if cfg.mocks.staff_user_ids.contains(&ctx.author().id.get()) {
         return true;
@@ -227,6 +227,11 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(
     let public = mcfg.is_public();
     if !public && !is_mocks_staff(ctx).await {
         ctx.say("the mock-test leaderboard is staff-only for now.").await?;
+        return Ok(());
+    }
+    // the CSV has every student's answers: staff only, whatever the access setting
+    if full && !is_mocks_staff(ctx).await {
+        ctx.say("the full CSV is for staff. `+lb mocks` shows the leaderboard.").await?;
         return Ok(());
     }
     let Some(fs) = ctx.data().firestore.as_ref() else {

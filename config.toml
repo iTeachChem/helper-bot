@@ -28,12 +28,28 @@ uptime_url = "https://iteachchem.vercel.app/status"
 [mocks]
 project_id = "iteachchem-mocks"
 # "staff" = only staff_user_ids and members with a staff_roles role; "everyone" = any member
-access = "staff"
+access = "everyone"
 staff_user_ids = [1035556259417571408] # iTeachChem account
 # role names or ids
 staff_roles = ["iTeachChem"]
 # staff mode: post the card in these channels; anywhere else it goes by DM
 channel_ids = []
+
+# daily quiz (+quiz): one question per subject every posting day, see README
+[quiz]
+# #daily-question; 0 = off
+channel_id = 1571585796400611378
+# IST
+post_time = "19:00"
+# seconds between the subjects' posts
+gap_secs = 120
+subjects = ["physics", "chemistry", "maths", "biology"]
+# this day gets the reveal of the day before but no new questions. "" = new questions every day
+reveal_only_weekday = "Sun"
+# private staff channel #quiz-bank: day files uploaded there by these accounts load by
+# themselves (at start, every 5 min, before each run); the bot posts what it loaded
+bank_channel_id = 1581816410076741834
+bank_author_ids = [1571584460564996166, 1035556259417571408] # recovery bot, iTeachChem
 
 [cooldown_exempt_ids]
 user_ids = [

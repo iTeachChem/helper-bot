@@ -69,6 +69,8 @@ pub struct Attempt {
 pub struct Scored {
     pub rank: usize,
     pub name: String,
+    /// taken after the weekend window closed
+    pub late: bool,
     pub physics: i64,
     pub chemistry: i64,
     pub maths: i64,
@@ -146,7 +148,9 @@ pub fn is_final(a: &Attempt, test: &Test, now: DateTime<Utc>) -> bool {
         (Some(t0), Some(min)) => Some(t0 + chrono::Duration::minutes(min)),
         _ => None,
     };
-    let end = match (by_timer, test.closes) {
+    // a late attempt starts after the window closed: only its own timer ends it
+    let closes = if a.late { None } else { test.closes };
+    let end = match (by_timer, closes) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
@@ -155,14 +159,23 @@ pub fn is_final(a: &Attempt, test: &Test, now: DateTime<Utc>) -> bool {
 
 /// Sort by total, then maths, then physics (the site's admin table order).
 /// Equal totals share a rank, as on the site and the scores sheet.
-/// Late attempts (taken after the test closed) are left out entirely.
-pub fn rank(key: &Key, test: &Test, attempts: &[Attempt], now: DateTime<Utc>) -> Vec<Scored> {
+/// `overall` false: the weekend board (attempts in the window only);
+/// true: everyone who finished, late attempts included.
+pub fn rank(key: &Key, test: &Test, attempts: &[Attempt], now: DateTime<Utc>, overall: bool) -> Vec<Scored> {
     let mut rows: Vec<Scored> = attempts
         .iter()
-        .filter(|a| !a.late && is_final(a, test, now))
+        .filter(|a| (overall || !a.late) && is_final(a, test, now))
         .map(|a| {
             let (physics, chemistry, maths) = score(key, &a.answers);
-            Scored { rank: 0, name: a.name.clone().unwrap_or_else(|| "(no name)".into()), physics, chemistry, maths, total: physics + chemistry + maths }
+            Scored {
+                rank: 0,
+                name: a.name.clone().unwrap_or_else(|| "(no name)".into()),
+                late: a.late,
+                physics,
+                chemistry,
+                maths,
+                total: physics + chemistry + maths,
+            }
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -198,8 +211,8 @@ pub fn test_title(id: &str) -> String {
     }
 }
 
-/// The leaderboard card for one test (top 10).
-pub fn card(test: &Test, key: &Key, ranked: &[Scored]) -> (crate::render::lb::Board, Vec<crate::render::lb::LbRow>) {
+/// The leaderboard card for one test (top 10): the weekend board, or the overall one.
+pub fn card(test: &Test, key: &Key, ranked: &[Scored], overall: bool) -> (crate::render::lb::Board, Vec<crate::render::lb::LbRow>) {
     use crate::render::lb::{Board, LbRow};
     let ist = chrono::FixedOffset::east_opt(5 * 3600 + 1800).expect("IST offset");
     let date = test.opens.map(|o| o.with_timezone(&ist).format("%d %b %Y").to_string()).unwrap_or_default();
@@ -209,11 +222,16 @@ pub fn card(test: &Test, key: &Key, ranked: &[Scored]) -> (crate::render::lb::Bo
         None => format!("+lb mocks {}", test.id),
     };
     let board = Board {
-        kicker: "JEE MAIN MOCKS".into(),
+        kicker: if overall { "JEE MAIN MOCKS · OVERALL".into() } else { "JEE MAIN MOCKS · WEEKEND".into() },
         title: test_title(&test.id),
         date,
         val_label: format!("SCORE / {}", max_marks(key)),
-        footer_left: format!("{} scored attempt{}", ranked.len(), if ranked.len() == 1 { "" } else { "s" }),
+        footer_left: format!(
+            "{} {}attempt{}",
+            ranked.len(),
+            if overall { "" } else { "on-time " },
+            if ranked.len() == 1 { "" } else { "s" }
+        ),
         footer_right: cmd,
     };
     let rows = ranked
@@ -227,6 +245,30 @@ pub fn card(test: &Test, key: &Key, ranked: &[Scored]) -> (crate::render::lb::Bo
         })
         .collect();
     (board, rows)
+}
+
+/// Both boards as JSON for the mock-test site (names and marks only, no answers).
+pub fn boards_json(test: &Test, key: &Key, attempts: &[Attempt], now: DateTime<Utc>) -> serde_json::Value {
+    let rows = |ranked: Vec<Scored>| -> Vec<serde_json::Value> {
+        ranked
+            .into_iter()
+            .take(100)
+            .map(|r| {
+                serde_json::json!({"rank": r.rank, "name": r.name, "late": r.late,
+                    "physics": r.physics, "chemistry": r.chemistry, "maths": r.maths, "total": r.total})
+            })
+            .collect()
+    };
+    let weekend = rank(key, test, attempts, now, false);
+    let overall = rank(key, test, attempts, now, true);
+    serde_json::json!({
+        "test": test.id,
+        "title": test_title(&test.id),
+        "max": max_marks(key),
+        "updated": now.to_rfc3339(),
+        "weekend": {"count": weekend.len(), "rows": rows(weekend)},
+        "overall": {"count": overall.len(), "rows": rows(overall)},
+    })
 }
 
 // ---------- full CSV export (same columns as the scores sheet) ----------
@@ -573,21 +615,33 @@ mod tests {
         let test = tests.iter().find(|t| t.id == "test1").unwrap();
         // Gita took it after the close with full marks: not ranked, not counted
         let after_close = DateTime::parse_from_rfc3339("2026-12-05T16:00:00Z").unwrap().with_timezone(&Utc);
-        let ranked = rank(&key, test, &attempts, after_close);
+        let ranked = rank(&key, test, &attempts, after_close, false);
         assert!(!ranked.iter().any(|r| r.name == "Gita"));
         assert_eq!(ranked[0].name, "Asha");
         assert_eq!(ranked[0].rank, 1);
         // Asha, Dev, Bilal, Chen, Esha and (now timed out) Farid
         assert_eq!(ranked.len(), 6);
-        let (board, _) = card(test, &key, &ranked);
-        assert_eq!(board.footer_left, "6 scored attempts");
+        let (board, _) = card(test, &key, &ranked, false);
+        assert_eq!(board.footer_left, "6 on-time attempts");
+        assert!(board.kicker.ends_with("WEEKEND"));
+        // the overall board counts her: full marks, so first
+        let overall = rank(&key, test, &attempts, after_close, true);
+        assert_eq!(overall.len(), 7);
+        assert_eq!(overall[0].name, "Gita");
+        assert!(overall[0].late);
+        let (board, _) = card(test, &key, &overall, true);
+        assert_eq!(board.footer_left, "7 attempts");
+        let json = boards_json(test, &key, &attempts, after_close);
+        assert_eq!(json["weekend"]["count"], 6);
+        assert_eq!(json["overall"]["count"], 7);
+        assert!(json["overall"]["rows"][0].get("answers").is_none());
     }
 
     #[test]
     fn scores_and_ranks_like_the_site() {
         let (tests, key, attempts) = fixture();
         let test = tests.iter().find(|t| t.id == "test1").unwrap();
-        let ranked = rank(&key, test, &attempts, now());
+        let ranked = rank(&key, test, &attempts, now(), false);
         let view: Vec<_> = ranked.iter().map(|r| (r.rank, r.name.as_str(), r.physics, r.chemistry, r.maths, r.total)).collect();
         assert_eq!(
             view,
@@ -622,8 +676,8 @@ mod tests {
     fn renders_sample_card() {
         let (tests, key, attempts) = fixture();
         let test = tests.iter().find(|t| t.id == "test1").unwrap();
-        let ranked = rank(&key, test, &attempts, now());
-        let (board, rows) = card(test, &key, &ranked);
+        let ranked = rank(&key, test, &attempts, now(), false);
+        let (board, rows) = card(test, &key, &ranked, false);
         assert_eq!(board.title, "Mock Test 1");
         assert_eq!(board.val_label, "SCORE / 24");
         assert_eq!(board.date, "05 Dec 2026");

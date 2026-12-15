@@ -51,6 +51,13 @@ reveal_only_weekday = "Sun"
 bank_channel_id = 1581816410076741834
 bank_author_ids = [1571584460564996166, 1035556259417571408] # recovery bot, iTeachChem
 
+# role pinged on each subject's question (the bot needs Mention All Roles in the channel)
+[quiz.roles]
+physics = 1227987967939838003   # Gyro Gearloose
+chemistry = 1227988359910260737 # Dexter
+maths = 1227988399579730072     # Apu
+biology = 1227988434510024734   # Sheldon J. Plankton
+
 [cooldown_exempt_ids]
 user_ids = [
     989106479699210310, # Nermo

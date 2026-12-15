@@ -22,7 +22,7 @@ pub struct Data {
     /// forum posts already greeted, so a repeated THREAD_CREATE doesn't greet twice
     pub greeted: std::sync::Mutex<std::collections::HashSet<u64>>,
     /// None when FIRESTORE_SA_JSON is unset; `+lb mocks` then says it isn't set up
-    pub firestore: Option<mocks::Firestore>,
+    pub firestore: Option<Arc<mocks::Firestore>>,
 }
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -37,7 +37,6 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     log::init(http.clone());
 
-    tokio::spawn(health::serve());
 
     let token = std::env::var("BOT_TOKEN").context("BOT_TOKEN is not set")?;
     let config = Arc::new(config::Config::load("config.toml")?);
@@ -49,13 +48,15 @@ async fn main() -> anyhow::Result<()> {
 
     // a bad mock-test key only disables `+lb mocks`, it doesn't stop the bot
     let firestore = match mocks::Firestore::from_env(http.clone(), &config.mocks.project_id) {
-        Ok(f) => f,
+        Ok(f) => f.map(Arc::new),
         Err(e) => {
             tracing::error!("mocks: {e:#}");
             None
         }
     };
     tracing::info!("setup: mock-test leaderboard {}", if firestore.is_some() { "enabled" } else { "not configured" });
+    // /health, and /mocks/<test> for the mock-test site's leaderboards
+    tokio::spawn(health::serve(firestore.clone()));
 
     let data = Data { config: config.clone(), db, http, cooldowns: Default::default(), greeted: Default::default(), firestore };
 

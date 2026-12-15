@@ -663,8 +663,19 @@ pub async fn status_text(db: &Db, qc: &QuizConfig) -> String {
         Err(e) => lines.push(format!("Queued: couldn't read ({e}).")),
     }
     for s in &qc.subjects {
-        let open = db.quiz_open(s, "9999-12-31").await.map(|v| v.len()).unwrap_or(0);
-        lines.push(format!("{s}: {open} waiting for the reveal"));
+        let open = db.quiz_open(s, "9999-12-31").await.unwrap_or_default();
+        let mut line = format!("{s}: {} waiting for the reveal", open.len());
+        for q in &open {
+            let qid = get_s(q, "qid");
+            let n = db
+                .query("SELECT COUNT(*) AS n FROM quiz_answers WHERE qid = ?", &[qid.as_str().into()])
+                .await
+                .ok()
+                .and_then(|r| r.first().map(|r| get_i(r, "n")))
+                .unwrap_or(0);
+            line.push_str(&format!(" ({}: {n} answers so far)", get_s(q, "date")));
+        }
+        lines.push(line);
     }
     lines.join("\n")
 }
@@ -790,10 +801,14 @@ pub async fn run_cycle(http: &serenity::Http, db: &Db, qc: &QuizConfig, only: Op
 async fn post(http: &serenity::Http, db: &Db, qc: &QuizConfig, q: &Row) -> anyhow::Result<()> {
     let channel = serenity::ChannelId::new(qc.channel_id);
     let qid = get_s(q, "qid");
-    let text = question_text(q, &qc.post_time);
-    let sent = channel
-        .send_message(http, serenity::CreateMessage::new().content(text).components(buttons(q)))
-        .await?;
+    let mut text = question_text(q, &qc.post_time);
+    let role = qc.roles.get(&get_s(q, "subject")).copied().unwrap_or(0);
+    let mut msg = serenity::CreateMessage::new();
+    if role != 0 {
+        text = format!("<@&{role}>\n{text}");
+        msg = msg.allowed_mentions(serenity::CreateAllowedMentions::new().roles(vec![serenity::RoleId::new(role)]));
+    }
+    let sent = channel.send_message(http, msg.content(text).components(buttons(q))).await?;
     let label = NaiveDate::parse_from_str(&get_s(q, "date"), "%Y-%m-%d").map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
     let name = format!("{} {label} discussion", subject_name(&get_s(q, "subject")));
     let thread = match channel
@@ -855,9 +870,7 @@ pub async fn on_component(ctx: &serenity::Context, i: &serenity::ComponentIntera
     let Some(rest) = i.data.custom_id.strip_prefix("dq:") else { return Ok(()) };
     let (qid, pick) = rest.rsplit_once(':').ok_or_else(|| anyhow!("bad custom id"))?;
     if pick == "n" {
-        if db.quiz_post_state(qid).await? != Some(0) {
-            return reply(ctx, i.id, &i.token, CLOSED).await;
-        }
+        // the box must open at once (Discord allows 3 s); the closed check runs on submit
         let modal = serenity::CreateModal::new(format!("dqm:{qid}"), "Your answer").components(vec![
             serenity::CreateActionRow::InputText(
                 serenity::CreateInputText::new(serenity::InputTextStyle::Short, "Answer (a number)", "answer")
@@ -869,8 +882,22 @@ pub async fn on_component(ctx: &serenity::Context, i: &serenity::ComponentIntera
         return Ok(());
     }
     let letter = pick.parse::<usize>().ok().and_then(|n| LETTERS.get(n)).ok_or_else(|| anyhow!("bad choice"))?;
-    let text = record(db, qid, &i.user, letter).await?;
-    reply(ctx, i.id, &i.token, &text).await
+    // acknowledge at once (Discord allows 3 s), then save and fill in the private reply
+    i.defer_ephemeral(&ctx.http).await?;
+    let text = record_or_sorry(db, qid, &i.user, letter).await;
+    i.edit_response(&ctx.http, serenity::EditInteractionResponse::new().content(text)).await?;
+    Ok(())
+}
+
+/// The student's private reply; a failure still tells them something.
+async fn record_or_sorry(db: &Db, qid: &str, user: &serenity::User, answer: &str) -> String {
+    match record(db, qid, user, answer).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!("quiz: saving {qid} for {}: {e:#}", user.id);
+            "Sorry, your answer could not be saved. Please press the button again.".into()
+        }
+    }
 }
 
 pub async fn on_modal(ctx: &serenity::Context, m: &serenity::ModalInteraction, db: &Db) -> anyhow::Result<()> {
@@ -886,12 +913,14 @@ pub async fn on_modal(ctx: &serenity::Context, m: &serenity::ModalInteraction, d
         })
         .unwrap_or_default();
     let value = value.trim().replace(',', "");
+    m.defer_ephemeral(&ctx.http).await?;
     let text = if value.parse::<f64>().is_err() {
         "That is not a number. Press Answer again and type only the number.".to_string()
     } else {
-        record(db, qid, &m.user, &value).await?
+        record_or_sorry(db, qid, &m.user, &value).await
     };
-    reply(ctx, m.id, &m.token, &text).await
+    m.edit_response(&ctx.http, serenity::EditInteractionResponse::new().content(text)).await?;
+    Ok(())
 }
 
 /// Store an answer if the question is still open; the text to show the student.
@@ -909,13 +938,6 @@ async fn record(db: &Db, qid: &str, user: &serenity::User, answer: &str) -> anyh
     })
 }
 
-async fn reply(ctx: &serenity::Context, id: serenity::InteractionId, token: &str, text: &str) -> anyhow::Result<()> {
-    let resp = serenity::CreateInteractionResponse::Message(
-        serenity::CreateInteractionResponseMessage::new().content(text).ephemeral(true),
-    );
-    ctx.http.create_interaction_response(id, token, &resp, vec![]).await?;
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {

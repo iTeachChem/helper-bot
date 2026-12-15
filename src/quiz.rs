@@ -234,11 +234,23 @@ pub fn buttons(q: &Row) -> Vec<serenity::CreateActionRow> {
     vec![serenity::CreateActionRow::Buttons(btns)]
 }
 
-/// The reveal text, with "N of M got it right" when the bot took answers.
-pub fn reveal_text(q: &Row, counts: Option<(i64, i64)>) -> String {
+/// The reveal text, with "N of M got it right" when the bot took answers,
+/// and for an MCQ how many chose each option.
+pub fn reveal_text(q: &Row, counts: Option<(i64, i64)>, split: Option<[i64; 4]>) -> String {
     let mut text = get_s(q, "reveal");
     if let Some((right, total)) = counts.filter(|c| c.1 > 0) {
-        text.push_str(&format!("\n\n**{right} of {total}** got it right."));
+        text.push_str("\n\n");
+        text.push_str(&stats_text(right, total, split));
+    }
+    text
+}
+
+/// "**5 of 12** got it right." plus, for an MCQ, "A: 2 | B: 5 | C: 3 | D: 2".
+pub fn stats_text(right: i64, total: i64, split: Option<[i64; 4]>) -> String {
+    let mut text = format!("**{right} of {total}** got it right.");
+    if let Some(split) = split {
+        let parts: Vec<String> = LETTERS.iter().zip(split).map(|(l, n)| format!("{l}: {n}")).collect();
+        text.push_str(&format!("\nAnswers: {}", parts.join(" | ")));
     }
     text
 }
@@ -453,6 +465,20 @@ impl Db {
             .await?;
         let r = rows.first();
         Ok(Some((r.map_or(0, |r| get_i(r, "c")), r.map_or(0, |r| get_i(r, "n")))))
+    }
+
+    /// How many chose A, B, C and D on an MCQ.
+    pub async fn quiz_split(&self, qid: &str) -> anyhow::Result<[i64; 4]> {
+        let rows = self
+            .query("SELECT UPPER(answer) AS a, COUNT(*) AS n FROM quiz_answers WHERE qid = ? GROUP BY UPPER(answer)", &[qid.into()])
+            .await?;
+        let mut split = [0i64; 4];
+        for r in &rows {
+            if let Some(i) = LETTERS.iter().position(|l| *l == get_s(r, "a")) {
+                split[i] = get_i(r, "n");
+            }
+        }
+        Ok(split)
     }
 
     /// Credit every stored answer of a question to user_stats. Callers make sure
@@ -843,7 +869,18 @@ async fn reveal(http: &serenity::Http, db: &Db, q: &Row) -> anyhow::Result<()> {
     let channel = serenity::ChannelId::new(get_s(q, "channel_id").parse()?);
     let message = serenity::MessageId::new(get_s(q, "message_id").parse()?);
     let thread = get_s(q, "thread_id").parse::<u64>().ok().map(serenity::ChannelId::new);
-    for part in split_message(&reveal_text(q, Some(counts))) {
+    let split = if get_s(q, "kind") == "mcq" {
+        match db.quiz_split(&qid).await {
+            Ok(split) => Some(split),
+            Err(e) => {
+                tracing::warn!("quiz: answer split for {qid}: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    for part in split_message(&reveal_text(q, Some(counts), split)) {
         let in_thread = match thread {
             Some(t) => t.send_message(http, serenity::CreateMessage::new().content(part.clone())).await.is_ok(),
             None => false,
@@ -942,6 +979,15 @@ async fn record(db: &Db, qid: &str, user: &serenity::User, answer: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_line() {
+        assert_eq!(stats_text(5, 12, None), "**5 of 12** got it right.");
+        assert_eq!(
+            stats_text(5, 12, Some([2, 5, 3, 2])),
+            "**5 of 12** got it right.\nAnswers: A: 2 | B: 5 | C: 3 | D: 2"
+        );
+    }
 
     fn subjects() -> Vec<String> {
         QuizConfig::default().subjects

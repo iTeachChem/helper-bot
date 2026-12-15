@@ -110,7 +110,7 @@ async fn preview(ctx: Context<'_>, date: Option<&str>) -> Result<(), Error> {
             "{}\n\n**Key: {}**\n\n{}",
             quiz::question_text(q, &qc.post_time),
             q.get("key").map(|v| v.as_str()).unwrap_or(""),
-            quiz::reveal_text(q, None)
+            quiz::reveal_text(q, None, None)
         );
         for part in quiz::split_message(&text) {
             if ctx.author().direct_message(ctx.http(), serenity::CreateMessage::new().content(part)).await.is_err() {

@@ -624,11 +624,12 @@ mod tests {
         let (board, _) = card(test, &key, &ranked, false);
         assert_eq!(board.footer_left, "6 on-time attempts");
         assert!(board.kicker.ends_with("WEEKEND"));
-        // the overall board counts her: full marks, so first
+        // the overall board counts her, joint first with Asha
         let overall = rank(&key, test, &attempts, after_close, true);
         assert_eq!(overall.len(), 7);
-        assert_eq!(overall[0].name, "Gita");
-        assert!(overall[0].late);
+        let gita = overall.iter().find(|r| r.name == "Gita").unwrap();
+        assert!(gita.late);
+        assert_eq!(gita.rank, 1);
         let (board, _) = card(test, &key, &overall, true);
         assert_eq!(board.footer_left, "7 attempts");
         let json = boards_json(test, &key, &attempts, after_close);

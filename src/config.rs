@@ -79,6 +79,8 @@ pub struct QuizConfig {
     pub bank_channel_id: u64,
     /// who may upload day files there (users or bots)
     pub bank_author_ids: Vec<u64>,
+    /// subject -> role pinged on that subject's question
+    pub roles: HashMap<String, u64>,
 }
 
 impl Default for QuizConfig {
@@ -91,6 +93,7 @@ impl Default for QuizConfig {
             reveal_only_weekday: "Sun".into(),
             bank_channel_id: 0,
             bank_author_ids: vec![],
+            roles: HashMap::new(),
         }
     }
 }
@@ -174,5 +177,6 @@ mod tests {
         assert_eq!(cfg.quiz.channel_id, 1571585796400611378);
         assert_eq!(cfg.quiz.reveal_only_weekday, "Sun");
         assert_eq!(cfg.quiz.bank_channel_id, 1581816410076741834);
+        assert_eq!(cfg.quiz.roles["maths"], 1227988399579730072);
     }
 }

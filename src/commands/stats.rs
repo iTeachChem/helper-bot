@@ -289,27 +289,40 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(
         return Ok(());
     }
 
-    let ranked = crate::mocks::rank(&key, &test, &attempts, now);
-    if ranked.is_empty() {
+    // two boards: the weekend window, and everyone who has taken it (late included)
+    let weekend = crate::mocks::rank(&key, &test, &attempts, now, false);
+    let overall = crate::mocks::rank(&key, &test, &attempts, now, true);
+    if overall.is_empty() {
         ctx.say(format!("no scored attempts yet for {}.", crate::mocks::test_title(&test.id))).await?;
         return Ok(());
     }
-    let (board, rows) = crate::mocks::card(&test, &key, &ranked);
-    let png = match render_blocking(move || lb_card::render_board(&board, &rows)).await {
-        Ok(png) => png,
-        Err(e) => {
-            tracing::error!("lb mocks render error {}: {e}", test.id);
-            ctx.say("couldn't generate leaderboard card, try again later.").await?;
-            return Ok(());
+    let mut files = Vec::new();
+    for (ranked, is_overall) in [(weekend, false), (overall, true)] {
+        if ranked.is_empty() {
+            continue;
         }
-    };
-    let file = serenity::CreateAttachment::bytes(png, format!("lb_mocks_{}.png", test.id));
+        let (board, rows) = crate::mocks::card(&test, &key, &ranked, is_overall);
+        let png = match render_blocking(move || lb_card::render_board(&board, &rows)).await {
+            Ok(png) => png,
+            Err(e) => {
+                tracing::error!("lb mocks render error {}: {e}", test.id);
+                ctx.say("couldn't generate leaderboard card, try again later.").await?;
+                return Ok(());
+            }
+        };
+        let name = if is_overall { "overall" } else { "weekend" };
+        files.push(serenity::CreateAttachment::bytes(png, format!("lb_mocks_{}_{name}.png", test.id)));
+    }
 
     if public || mcfg.channel_ids.contains(&ctx.channel_id().get()) {
-        ctx.send(CreateReply::default().attachment(file)).await?;
+        let mut reply = CreateReply::default();
+        for f in files {
+            reply = reply.attachment(f);
+        }
+        ctx.send(reply).await?;
         return Ok(());
     }
-    let dm = ctx.author().direct_message(ctx.http(), serenity::CreateMessage::new().add_file(file)).await;
+    let dm = ctx.author().direct_message(ctx.http(), serenity::CreateMessage::new().add_files(files)).await;
     match dm {
         Ok(_) => ctx.say("sent the mock-test leaderboard to your DMs.").await?,
         Err(e) => {

@@ -17,6 +17,10 @@ Layout
   tools/          python scripts that regenerate the card templates
 
 Mock-test leaderboard (+lb mocks)
+  Two cards: WEEKEND (attempts in the test's window) and OVERALL (everyone who
+  finished it, late attempts included). The same boards are served as JSON at
+  /mocks/<test> (1, test1, sample or latest; names and marks only, CORS open,
+  cached 60 s) for the mock-test site.
   +lb mocks            latest test that has opened
   +lb mocks 2          test2;  +lb mocks sample  the sample test (test0)
   +lb mocks 2 csv      every attempt for test2 as a CSV, always by DM ("full"

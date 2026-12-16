@@ -1,5 +1,5 @@
 //! JEE Main mock-test scores, read from the mock site's Firestore with a
-//! read-only Google service account (see README: "Mock-test leaderboard").
+//! read-only Google service account (see README.md: "Mock-test boards for the website").
 //!
 //! Firestore layout (written by the mock site):
 //!   tests/{testId}            opens, closes (timestamps), minutes

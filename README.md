@@ -6,6 +6,13 @@ doubt posts and guards the server against compromised accounts.
 
 Written in Rust (poise / serenity), data in Turso, deployed on Zerops.
 
+## Links
+
+- JEE Main mock tests: https://iteachchem-mocks.web.app
+- Question of the day: https://iteachchem-mocks.web.app/#daily
+- iTeachChem Discord: https://discord.gg/mJWBc3dSss
+- iTeachChem video library: https://iteachchem.github.io/iteachchem-videos/
+
 ## What it does
 
 - **Daily quiz** in #daily-question: four questions every evening, answers the
@@ -153,8 +160,10 @@ sample cards. The card templates are regenerated with the Python scripts in
 - Picchi (github.com/Picchiiii): stats and leaderboard cards, forum fixes,
   error handling.
 - Arjun Aditya (github.com/nermalcat69): dependency cleanup.
-- iTeachChem (github.com/iteachc): project owner; leaderboard redesign, daily
-  quiz, mock-test boards.
+- iTeachChem (github.com/iteachc): project owner. Built the daily quiz
+  (posting, answer buttons, reveals in threads, `+lb quiz`), the JEE Main mock
+  tests and their leaderboards (`+lb mocks`, the `/mocks` JSON), the mock-test
+  site https://iteachchem-mocks.web.app, and the leaderboard redesign.
 - The Rust port and later features were written with Claude (AI).
 
 MIT licensed (see LICENSE).

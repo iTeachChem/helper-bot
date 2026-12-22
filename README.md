@@ -85,7 +85,7 @@ Day file format (the date comes from the file name):
 `type` is `mcq` or `numerical` (then `key` is the number). A question that was
 already posted elsewhere can carry its `message_id` (and `reveal_id` once
 revealed): the bot then reveals it in its thread and never posts it again.
-Loading a date again updates it.
+Loading a date again updates it. A day file with no questions (`"questions": []`) takes that date off the schedule (questions not yet posted are removed).
 
 ## Mock-test boards for the website
 

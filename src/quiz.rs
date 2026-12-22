@@ -319,6 +319,26 @@ fn now_str() -> String {
 }
 
 impl Db {
+    /// Remove a date's questions that were never posted (a day file with no questions).
+    /// Returns how many were removed. Posted ones stay, so their reveal still happens.
+    pub async fn quiz_clear(&self, date: &str) -> anyhow::Result<i64> {
+        let n = self
+            .query(
+                "SELECT COUNT(*) AS n FROM quiz_bank WHERE date = ? AND qid NOT IN (SELECT qid FROM quiz_posts)",
+                &[date.into()],
+            )
+            .await?
+            .first()
+            .map(|r| get_i(r, "n"))
+            .unwrap_or(0);
+        self.run_stmts(vec![Db::stmt(
+            "DELETE FROM quiz_bank WHERE date = ? AND qid NOT IN (SELECT qid FROM quiz_posts)",
+            &[date.into()],
+        )])
+        .await?;
+        Ok(n)
+    }
+
     /// Add or update questions. Ones posted before the bot took over are recorded
     /// as posted (and revealed, if they were), so the bot never posts them again.
     pub async fn quiz_upsert(&self, items: &[BankItem], channel: u64) -> anyhow::Result<()> {
@@ -624,6 +644,17 @@ pub async fn sync_bank(http: &serenity::Http, db: &Db, qc: &QuizConfig) -> anyho
                     continue;
                 }
             };
+            // a day file with no questions takes that date off the schedule
+            if file.questions.is_empty() {
+                match file_date(&a.filename) {
+                    Some(d) => {
+                        let n = db.quiz_clear(&d.to_string()).await?;
+                        loaded.push(format!("{d} (cleared, {n} questions removed)"));
+                    }
+                    None => problems.push(format!("{}: the file name must be the date, like 2026-12-15.json", a.filename)),
+                }
+                continue;
+            }
             match day_items(&a.filename, &file, &qc.subjects) {
                 Ok(items) => {
                     db.quiz_upsert(&items, qc.channel_id).await?;

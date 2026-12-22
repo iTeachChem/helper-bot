@@ -1,3 +1,4 @@
+mod announce;
 mod commands;
 mod config;
 mod db;
@@ -77,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
             Box::pin(async move {
                 tracing::info!("bot: logged in as {} (id: {})", ready.user.name, ready.user.id);
                 tokio::spawn(quiz::scheduler(ctx.http.clone(), data.db.clone(), data.config.clone()));
+                tokio::spawn(announce::scheduler(ctx.http.clone(), data.db.clone(), data.config.clone()));
                 Ok(data)
             })
         })

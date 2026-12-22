@@ -120,6 +120,6 @@ mod tests {
         assert!(m.starts_with("<@&1226389378163802215> <@&1226386615430021120> https://iteachchem-mocks.web.app/"));
         assert!(m.contains("<#1571585796400611378>"));
         let tue = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        assert!(message_for(&c.announce, c.quiz.channel_id, tue).unwrap().contains("whole week"));
+        assert_eq!(message_for(&c.announce, c.quiz.channel_id, tue), None);
     }
 }

@@ -17,6 +17,9 @@ Written in Rust (poise / serenity), data in Turso, deployed on Zerops.
 
 - **Daily quiz** in #daily-question: four questions every evening, answers the
   next evening inside each question's thread. See [Daily quiz](#daily-quiz).
+- **Weekly announcement** in #announcements: every Saturday at 09:00 IST the
+  new mock test, pinging the Class 12 and JEE roles. A date in
+  `[announce.dated]` gets its own one-off text instead.
 - **Doubts forum**: greets every new post, pings the subject role that matches
   its tags, and closes solved posts with `+solved`, crediting the helpers.
 - **Leaderboards and stats**: image cards for doubts solved, quiz questions
@@ -110,6 +113,7 @@ file.
 | `[urls]` | `site_url` (the "View Full Leaderboard" button), `uptime_url` (not used yet) |
 | `[mocks]` | `project_id`; `access` ("everyone" or "staff"); `staff_user_ids`; `staff_roles` (names or ids); `channel_ids` (staff mode: where cards may post) |
 | `[quiz]` | `channel_id` (0 turns the quiz off); `post_time` (IST); `gap_secs`; `subjects`; `reveal_only_weekday`; `bank_channel_id`; `bank_author_ids` (who may upload day files); `[quiz.roles]` subject to role id |
+| `[announce]` | `channel_id` (0 = off); `time` (IST); `weekday`; `roles` (pinged); `message` (`{roles}`, `{daily}` filled in); `[announce.dated]` "YYYY-MM-DD" to a one-off text |
 | `[cooldown_exempt_ids]` | `user_ids` who skip cooldowns |
 
 Environment variables (secrets; see `.env.example`):
@@ -145,6 +149,7 @@ sample cards. The card templates are regenerated with the Python scripts in
 | Path | What |
 |---|---|
 | `src/commands/` | the commands |
+| `src/announce.rs` | weekly announcement |
 | `src/quiz.rs` | daily quiz: loading, posting, answers, reveal, credits |
 | `src/mocks.rs` | mock-test scores from Firestore |
 | `src/health.rs` | HTTP server: `/health`, `/mocks/<test>` |

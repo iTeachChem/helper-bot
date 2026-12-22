@@ -58,6 +58,22 @@ chemistry = 1227988359910260737 # Dexter
 maths = 1227988399579730072     # Apu
 biology = 1227988434510024734   # Sheldon J. Plankton
 
+# weekly announcement (mock test of the week), see README
+[announce]
+# #announcements; 0 = off
+channel_id = 1571575488894205962
+# IST
+time = "09:00"
+weekday = "Sat"
+# Class 12, JEE (the bot needs Mention All Roles in the channel)
+roles = [1226389378163802215, 1226386615430021120]
+# {roles} = the role pings, {daily} = the daily-question channel
+message = "{roles} https://iteachchem-mocks.web.app/ :D Saturday is here! lets goo. This week's mock test is live now, open the whole week till Friday 11:59 pm. Also, check out the questions on {daily} :)"
+
+# one-off texts: posted on that date at `time` instead of the weekly one
+[announce.dated]
+"2026-12-22" = "{roles} https://iteachchem-mocks.web.app/ :D Small change since JEE Main is close: the mock tests are now open the whole week, not just the weekend. Mock Test 4 is live from today till Friday 25 Dec, 11:59 pm. Take it any day and your score goes on the leaderboard right away. A new one goes live every Saturday 9 am. Also, check out the questions on {daily} :)"
+
 [cooldown_exempt_ids]
 user_ids = [
     989106479699210310, # Nermo

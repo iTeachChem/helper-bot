@@ -98,6 +98,30 @@ impl Default for QuizConfig {
     }
 }
 
+/// Weekly announcement, see src/announce.rs.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct AnnounceConfig {
+    /// channel it goes to; 0 = off
+    pub channel_id: u64,
+    /// IST, "HH:MM"
+    pub time: String,
+    /// "Sat"
+    pub weekday: String,
+    /// roles pinged (`{roles}` in the message)
+    pub roles: Vec<u64>,
+    /// the weekly text; `{roles}` and `{daily}` are filled in
+    pub message: String,
+    /// "YYYY-MM-DD" -> text posted on that date instead (any weekday)
+    pub dated: HashMap<String, String>,
+}
+
+impl Default for AnnounceConfig {
+    fn default() -> Self {
+        Self { channel_id: 0, time: "09:00".into(), weekday: "Sat".into(), roles: vec![], message: String::new(), dated: HashMap::new() }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default = "default_prefix")]
@@ -117,6 +141,8 @@ pub struct Config {
     pub mocks: MocksConfig,
     #[serde(default)]
     pub quiz: QuizConfig,
+    #[serde(default)]
+    pub announce: AnnounceConfig,
 }
 
 fn default_prefix() -> String {
@@ -178,5 +204,9 @@ mod tests {
         assert_eq!(cfg.quiz.reveal_only_weekday, "Sun");
         assert_eq!(cfg.quiz.bank_channel_id, 1581816410076741834);
         assert_eq!(cfg.quiz.roles["maths"], 1227988399579730072);
+        assert_eq!(cfg.announce.channel_id, 1571575488894205962);
+        assert_eq!(cfg.announce.time, "09:00");
+        assert_eq!(cfg.announce.weekday, "Sat");
+        assert_eq!(cfg.announce.roles, vec![1226389378163802215, 1226386615430021120]);
     }
 }

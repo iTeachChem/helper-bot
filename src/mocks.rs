@@ -222,7 +222,7 @@ pub fn card(test: &Test, key: &Key, ranked: &[Scored], overall: bool) -> (crate:
         None => format!("+lb mocks {}", test.id),
     };
     let board = Board {
-        kicker: if overall { "JEE MAIN MOCKS · OVERALL".into() } else { "JEE MAIN MOCKS · WEEKEND".into() },
+        kicker: if overall { "JEE MAIN MOCKS".into() } else { "JEE MAIN MOCKS · IN THE WINDOW".into() },
         title: test_title(&test.id),
         date,
         val_label: format!("SCORE / {}", max_marks(key)),
@@ -247,7 +247,8 @@ pub fn card(test: &Test, key: &Key, ranked: &[Scored], overall: bool) -> (crate:
     (board, rows)
 }
 
-/// Both boards as JSON for the mock-test site (names and marks only, no answers).
+/// The board as JSON for the mock-test site (names and marks only, no answers):
+/// everyone who has taken the test. `overall` is the same board under its old name.
 pub fn boards_json(test: &Test, key: &Key, attempts: &[Attempt], now: DateTime<Utc>) -> serde_json::Value {
     let rows = |ranked: Vec<Scored>| -> Vec<serde_json::Value> {
         ranked
@@ -259,15 +260,15 @@ pub fn boards_json(test: &Test, key: &Key, attempts: &[Attempt], now: DateTime<U
             })
             .collect()
     };
-    let weekend = rank(key, test, attempts, now, false);
     let overall = rank(key, test, attempts, now, true);
+    let board = serde_json::json!({"count": overall.len(), "rows": rows(overall)});
     serde_json::json!({
         "test": test.id,
         "title": test_title(&test.id),
         "max": max_marks(key),
         "updated": now.to_rfc3339(),
-        "weekend": {"count": weekend.len(), "rows": rows(weekend)},
-        "overall": {"count": overall.len(), "rows": rows(overall)},
+        "board": board.clone(),
+        "overall": board,
     })
 }
 
@@ -623,7 +624,7 @@ mod tests {
         assert_eq!(ranked.len(), 6);
         let (board, _) = card(test, &key, &ranked, false);
         assert_eq!(board.footer_left, "6 on-time attempts");
-        assert!(board.kicker.ends_with("WEEKEND"));
+        assert!(board.kicker.ends_with("IN THE WINDOW"));
         // the overall board counts her, joint first with Asha
         let overall = rank(&key, test, &attempts, after_close, true);
         assert_eq!(overall.len(), 7);
@@ -633,8 +634,9 @@ mod tests {
         let (board, _) = card(test, &key, &overall, true);
         assert_eq!(board.footer_left, "7 attempts");
         let json = boards_json(test, &key, &attempts, after_close);
-        assert_eq!(json["weekend"]["count"], 6);
+        assert_eq!(json["board"]["count"], 7);
         assert_eq!(json["overall"]["count"], 7);
+        assert!(json.get("weekend").is_none());
         assert!(json["overall"]["rows"][0].get("answers").is_none());
     }
 

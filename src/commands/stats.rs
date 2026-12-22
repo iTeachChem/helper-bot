@@ -289,15 +289,14 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(
         return Ok(());
     }
 
-    // two boards: the weekend window, and everyone who has taken it (late included)
-    let weekend = crate::mocks::rank(&key, &test, &attempts, now, false);
+    // one board: everyone who has taken it, whenever (tests stay open all week and after)
     let overall = crate::mocks::rank(&key, &test, &attempts, now, true);
     if overall.is_empty() {
         ctx.say(format!("no scored attempts yet for {}.", crate::mocks::test_title(&test.id))).await?;
         return Ok(());
     }
     let mut files = Vec::new();
-    for (ranked, is_overall) in [(weekend, false), (overall, true)] {
+    for (ranked, is_overall) in [(overall, true)] {
         if ranked.is_empty() {
             continue;
         }
@@ -310,7 +309,7 @@ async fn lb_mocks(ctx: Context<'_>, which: Option<&str>, full: bool) -> Result<(
                 return Ok(());
             }
         };
-        let name = if is_overall { "overall" } else { "weekend" };
+        let name = if is_overall { "board" } else { "window" };
         files.push(serenity::CreateAttachment::bytes(png, format!("lb_mocks_{}_{name}.png", test.id)));
     }
 

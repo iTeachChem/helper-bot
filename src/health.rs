@@ -23,8 +23,8 @@ async fn health() -> Json<Value> {
     Json(json!({ "status": "Working ok" }))
 }
 
-/// GET /mocks/<test> ("1", "test1", "sample" or "latest"): the weekend and overall
-/// leaderboards as JSON, names and marks only. Open to any site (CORS *).
+/// GET /mocks/<test> ("1", "test1", "sample" or "latest"): the test's one
+/// leaderboard (everyone who has taken it) as JSON, names and marks only. Open to any site (CORS *).
 async fn mocks_board(State(st): State<AppState>, Path(which): Path<String>) -> Response {
     let cors = [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::CACHE_CONTROL, "public, max-age=60")];
     let Some(fs) = st.firestore.clone() else {

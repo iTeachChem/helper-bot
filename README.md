@@ -43,7 +43,7 @@ The prefix is `+`. Everyone can run a command unless it says otherwise.
 | `+stats [@user]` | Your stats card (or someone else's): quiz questions tried and solved, doubts solved, ranks. |
 | `+lb doubts` | Top 10 by doubts solved. |
 | `+lb quiz` | Top 10 by daily-quiz questions solved. |
-| `+lb mocks [test]` | Mock-test leaderboard, two cards: WEEKEND (taken in the test's window) and OVERALL (everyone, late attempts included). No test given: the latest one that has opened. `+lb mocks 2`, `+lb mocks sample`. |
+| `+lb mocks [test]` | Mock-test leaderboard, one card: everyone who has taken the test, any day (each test is open the whole week, Saturday 09:00 to Friday 23:59 IST, and stays open for practice after). No test given: the latest one that has opened. `+lb mocks 2`, `+lb mocks sample`. |
 | `+lb mocks <test> csv` | Staff only. Every attempt of that test as a CSV, by DM. |
 | `+unsolved` | Doubt posts from the last 7 days that are not solved yet. |
 | `+solved [@helper ...]` | In a doubt post: marks it solved, closes it, and credits each mentioned helper. The person who posted, a moderator, or a whitelisted user. |
@@ -89,8 +89,8 @@ Loading a date again updates it.
 
 ## Mock-test boards for the website
 
-`GET /mocks/<test>` returns the WEEKEND and OVERALL boards as JSON: names and
-marks only, open to any site, cached for 60 seconds. `<test>` is `1`, `test1`,
+`GET /mocks/<test>` returns the test's one board (`board`; `overall` is the same, kept
+for old pages) as JSON: names and marks only, open to any site, cached for 60 seconds. `<test>` is `1`, `test1`,
 `sample` or `latest`. Scoring matches the site: +4 right, -1 wrong, 0 blank;
 ties on the total share a rank. `GET /health` is the readiness check.
 

@@ -122,6 +122,22 @@ impl Default for AnnounceConfig {
     }
 }
 
+/// Voice-note transcripts, see src/transcripts.rs.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct TranscriptsConfig {
+    /// only voice notes from these accounts are transcribed; empty = off
+    pub author_ids: Vec<u64>,
+    /// Gemini model id
+    pub model: String,
+}
+
+impl Default for TranscriptsConfig {
+    fn default() -> Self {
+        Self { author_ids: vec![], model: "gemini-3.5-flash-lite".into() }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default = "default_prefix")]
@@ -143,6 +159,8 @@ pub struct Config {
     pub quiz: QuizConfig,
     #[serde(default)]
     pub announce: AnnounceConfig,
+    #[serde(default)]
+    pub transcripts: TranscriptsConfig,
 }
 
 fn default_prefix() -> String {
@@ -205,6 +223,8 @@ mod tests {
         assert_eq!(cfg.quiz.bank_channel_id, 1581816410076741834);
         assert_eq!(cfg.quiz.roles["maths"], 1227988399579730072);
         assert_eq!(cfg.announce.channel_id, 1571575488894205962);
+        assert_eq!(cfg.transcripts.author_ids, vec![1035556259417571408]);
+        assert_eq!(cfg.transcripts.model, "gemini-3.5-flash-lite");
         assert_eq!(cfg.announce.time, "09:00");
         assert_eq!(cfg.announce.weekday, "Sat");
         assert_eq!(cfg.announce.roles, vec![1226389378163802215, 1226386615430021120]);

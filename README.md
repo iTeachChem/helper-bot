@@ -10,7 +10,7 @@ Written in Rust (poise / serenity), data in Turso, deployed on Zerops.
 
 - JEE Main mock tests: https://iteachchem-mocks.web.app
 - Question of the day: https://iteachchem-mocks.web.app/#daily
-- iTeachChem Discord: https://discord.gg/mJWBc3dSss
+- iTeachChem Discord: https://discord.gg/KgBnb3zx5R
 - iTeachChem video library: https://iteachchem.github.io/iteachchem-videos/
 
 ## What it does

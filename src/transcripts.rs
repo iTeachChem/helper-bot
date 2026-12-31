@@ -150,7 +150,7 @@ async fn post(ctx: &serenity::Context, message: &serenity::Message, text: &str) 
     for (i, part) in split(text, CHUNK).into_iter().enumerate() {
         let mut embed = serenity::CreateEmbed::new().description(part).color(0x5865F2);
         if i == 0 {
-            embed = embed.title("Transcript").footer(serenity::CreateEmbedFooter::new("Typed by botzilla, who failed Hindi twice."));
+            embed = embed.title("Transcript");
         }
         if let Err(e) = message.channel_id.send_message(&ctx.http, reply_to(message).embed(embed)).await {
             tracing::error!("transcripts: could not post part {} for {}: {e}", i + 1, message.id);

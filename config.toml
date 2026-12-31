@@ -74,6 +74,12 @@ message = "{roles} https://iteachchem-mocks.web.app/ :D Saturday is here! lets g
 [announce.dated]
 # (22 Dec 2026 notice posted by hand instead)
 
+# voice-note transcripts: a notepad reaction on these accounts' voice notes; click it
+# for the transcript (needs GEMINI_API_KEY, see README). Nobody else's audio is sent
+[transcripts]
+author_ids = [1035556259417571408] # iTeachChem
+model = "gemini-3.5-flash-lite"
+
 [cooldown_exempt_ids]
 user_ids = [
     989106479699210310, # Nermo

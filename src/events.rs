@@ -1,4 +1,4 @@
-//! Gateway events: forum thread greeting and the honeypot channel.
+//! Gateway events: forum thread greeting, the honeypot channel, voice-note transcripts.
 
 use std::time::Duration;
 
@@ -13,7 +13,13 @@ const NEW_THREAD_WINDOW: Duration = Duration::from_secs(300);
 pub async fn handle(ctx: &serenity::Context, event: &serenity::FullEvent, data: &Data) -> Result<(), Error> {
     match event {
         serenity::FullEvent::ThreadCreate { thread } => on_thread_create(ctx, thread, data).await,
-        serenity::FullEvent::Message { new_message } => honeypot(ctx, new_message, data).await,
+        serenity::FullEvent::Message { new_message } => {
+            honeypot(ctx, new_message, data).await;
+            crate::transcripts::on_message(ctx, new_message, data).await;
+        }
+        serenity::FullEvent::ReactionAdd { add_reaction } => {
+            crate::transcripts::on_reaction(ctx, add_reaction, data).await;
+        }
         serenity::FullEvent::InteractionCreate { interaction } => {
             let res = match interaction {
                 serenity::Interaction::Component(c) => crate::quiz::on_component(ctx, c, &data.db).await,

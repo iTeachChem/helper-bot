@@ -11,3 +11,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+  voice-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voice-release
+      - run: cargo build --release --locked
+      - run: sh tools/build-voice.sh
+      - name: Check the relocated offline worker with synthetic Opus audio
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng ffmpeg
+          espeak-ng -v en-us -s 140 -w target/sample.wav 'Welcome to chemistry class. Water is a liquid. The boiling point of water changes with pressure.'
+          ffmpeg -loglevel error -i target/sample.wav -ar 48000 -ac 1 -c:a libopus target/sample.ogg
+          mkdir target/runtime
+          cp -a voice.py voice-runtime target/runtime/
+          cd target/runtime
+          ./voice-runtime/python/bin/python3.12 voice.py < ../sample.ogg | tee ../result.txt
+          grep -Eiq 'chemistry|boiling point' ../result.txt
+          if printf 'invalid' | ./voice-runtime/python/bin/python3.12 voice.py 2>/dev/null; then exit 1; fi

@@ -26,9 +26,7 @@ Written in Rust (poise / serenity), data in Turso, deployed on Zerops.
   solved, and the JEE mock tests.
 - **Mock-test boards for the website**: the same boards as JSON for
   https://iteachchem-mocks.web.app.
-- **Voice-note transcripts**: the bot adds a notepad reaction to the tutor's
-  voice notes; click it and the transcript comes as a reply. Only accounts in
-  `[transcripts] author_ids`: nobody else's audio is sent to the Gemini API.
+- **Voice-note transcripts** run automatically for all human senders in the configured server. See [setup](VOICE.md).
 - **Honeypot**: anyone who posts in the honeypot channel is softbanned
   (banned and unbanned at once: their messages from the last 7 days are deleted and they can rejoin).
   Admins and exempt roles are skipped.
@@ -117,7 +115,7 @@ file.
 | `[mocks]` | `project_id`; `access` ("everyone" or "staff"); `staff_user_ids`; `staff_roles` (names or ids); `channel_ids` (staff mode: where cards may post) |
 | `[quiz]` | `channel_id` (0 turns the quiz off); `post_time` (IST); `gap_secs`; `subjects`; `reveal_only_weekday`; `bank_channel_id`; `bank_author_ids` (who may upload day files); `[quiz.roles]` subject to role id |
 | `[announce]` | `channel_id` (0 = off); `time` (IST); `weekday`; `roles` (pinged); `message` (`{roles}`, `{daily}` filled in); `[announce.dated]` "YYYY-MM-DD" to a one-off text |
-| `[transcripts]` | `author_ids` (whose voice notes get transcripts; empty = off); `model` (Gemini model id) |
+| `[transcripts]` | `enabled` switches local English recognition on or off |
 | `[cooldown_exempt_ids]` | `user_ids` who skip cooldowns |
 
 Environment variables (secrets; see `.env.example`):
@@ -128,7 +126,7 @@ Environment variables (secrets; see `.env.example`):
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | the database |
 | `LOG_WEBHOOK` | optional: warnings and errors to a Discord channel |
 | `FIRESTORE_SA_JSON` | optional: `+lb mocks` and `/mocks` (raw or base64 JSON key) |
-| `GEMINI_API_KEY` | optional: voice-note transcripts (Google AI Studio key; its daily limit is shared by everything in the same Google project) |
+| `ASR_PYTHON` | optional Python 3.12+ executable for local speech recognition |
 | `PORT` | optional: HTTP port, default 8080 |
 
 ## Deployment
@@ -159,7 +157,7 @@ sample cards. The card templates are regenerated with the Python scripts in
 | `src/mocks.rs` | mock-test scores from Firestore |
 | `src/health.rs` | HTTP server: `/health`, `/mocks/<test>` |
 | `src/events.rs` | forum greeting, honeypot |
-| `src/transcripts.rs` | voice-note transcripts through the Gemini API |
+| `src/transcripts.rs` | voice-note transcripts through local tinyASR |
 | `src/db.rs` | Turso over its HTTP API |
 | `src/render/` | stats and leaderboard image cards |
 | `assets/` | fonts and card templates, built into the binary |

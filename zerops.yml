@@ -14,11 +14,14 @@ zerops:
       buildCommands:
         # --locked validates Cargo.lock — prevents surprise dependency updates in prod.
         - cargo build --release --locked
+        - sh tools/build-voice.sh
 
       deployFiles:
         # Release binary (fonts + card templates are embedded in it) and the runtime config.
         - ./target/release/helper-bot
         - ./config.toml
+        - ./voice.py
+        - ./voice-runtime
 
       cache:
         - .cargo/registry
@@ -41,6 +44,7 @@ zerops:
       # BOT_TOKEN, LOG_WEBHOOK, TURSO_DATABASE_URL and TURSO_AUTH_TOKEN stay
       # as secret env vars on the service, same as before.
       envVariables:
+        ASR_PYTHON: "./voice-runtime/python/bin/python3.12"
         HOST: "0.0.0.0"
         PORT: "8080"
 

@@ -18,7 +18,7 @@ poise = { version = "0.6", default-features = false, features = ["cache"] }
 serenity = { version = "0.12", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "utils"] }
 
 # runtime / web
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "process", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 

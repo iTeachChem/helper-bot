@@ -25,8 +25,6 @@ pub struct Data {
     pub greeted: std::sync::Mutex<std::collections::HashSet<u64>>,
     /// None when FIRESTORE_SA_JSON is unset; `+lb mocks` then says it isn't set up
     pub firestore: Option<Arc<mocks::Firestore>>,
-    /// None when GEMINI_API_KEY is unset; voice notes then get no transcripts
-    pub gemini_key: Option<String>,
     /// voice notes transcribed or being transcribed, so two clicks give one transcript
     pub transcribed: std::sync::Mutex<std::collections::HashSet<u64>>,
 }
@@ -64,9 +62,6 @@ async fn main() -> anyhow::Result<()> {
     // /health, and /mocks/<test> for the mock-test site's leaderboards
     tokio::spawn(health::serve(firestore.clone()));
 
-    let gemini_key = std::env::var("GEMINI_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    tracing::info!("setup: voice-note transcripts {}", if gemini_key.is_some() { "enabled" } else { "not configured" });
-
     let data = Data {
         config: config.clone(),
         db,
@@ -74,7 +69,6 @@ async fn main() -> anyhow::Result<()> {
         cooldowns: Default::default(),
         greeted: Default::default(),
         firestore,
-        gemini_key,
         transcribed: Default::default(),
     };
 

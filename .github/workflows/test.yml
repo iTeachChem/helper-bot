@@ -24,13 +24,21 @@ jobs:
         with:
           key: voice-release
       - run: cargo build --release --locked
-      - run: sh tools/build-voice.sh
+  voice-worker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: mkdir -p target && sh tools/build-voice.sh
       - name: Check the relocated offline worker with synthetic Opus audio
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y espeak-ng ffmpeg
-          espeak-ng -v en-us -s 140 -w target/sample.wav 'Welcome to chemistry class. Water is a liquid. The boiling point of water changes with pressure.'
-          ffmpeg -loglevel error -i target/sample.wav -ar 48000 -ac 1 -c:a libopus target/sample.ogg
+          sudo apt-get install -y ffmpeg
+          set -x
+          ffmpeg -loglevel error -f lavfi -i "flite=text='Welcome to chemistry class. Water is a liquid. The boiling point of water changes with pressure.':voice=slt" -ar 48000 -ac 1 -c:a libopus target/sample.ogg
           mkdir target/runtime
           cp -a voice.py voice-runtime target/runtime/
           cd target/runtime
